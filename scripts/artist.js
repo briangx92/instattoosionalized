@@ -361,6 +361,73 @@
     var m = /^(?:\.\.\/)?([a-z0-9-]+)-((?:portrait|work-\d+)\.jpg)$/.exec(p);
     return m ? 'portfolio/' + m[1] + '/images/' + m[1] + '-' + m[2] : p;
   }
+  /* Real pixel dimensions of the built-in portfolio photos, keyed by their
+     stored path. setDims stamps them as width/height attributes so the browser
+     reserves each photo's true space before the file loads (no layout shift).
+     Photos published later through the portal are not listed; they load as before. */
+  var IMG_DIMS = {
+    "portfolio/dawlface/images/dawlface-portrait.jpg": [1200, 1270],
+    "portfolio/dawlface/images/dawlface-work-01.jpg": [626, 902],
+    "portfolio/dawlface/images/dawlface-work-02.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-03.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-04.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-05.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-06.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-07.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-08.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-09.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-10.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-11.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-12.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-13.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-14.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-15.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-16.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-17.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-18.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-19.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-20.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-21.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-22.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-23.jpg": [1200, 900],
+    "portfolio/dawlface/images/dawlface-work-24.jpg": [1200, 900],
+    "portfolio/lex/images/lex-portrait.jpg": [1000, 1070],
+    "portfolio/lex/images/lex-work-01.jpg": [1200, 1239],
+    "portfolio/lex/images/lex-work-02.jpg": [1200, 1600],
+    "portfolio/lex/images/lex-work-03.jpg": [1200, 1600],
+    "portfolio/lex/images/lex-work-04.jpg": [1072, 1428],
+    "portfolio/lex/images/lex-work-05.jpg": [1200, 900],
+    "portfolio/lex/images/lex-work-06.jpg": [1200, 1600],
+    "portfolio/lex/images/lex-work-07.jpg": [1200, 900],
+    "portfolio/lex/images/lex-work-08.jpg": [1200, 900],
+    "portfolio/lex/images/lex-work-09.jpg": [1200, 900],
+    "portfolio/lex/images/lex-work-10.jpg": [1200, 900],
+    "portfolio/lex/images/lex-work-11.jpg": [1200, 1392],
+    "portfolio/lex/images/lex-work-12.jpg": [960, 1280],
+    "portfolio/lex/images/lex-work-13.jpg": [1200, 1600],
+    "portfolio/lex/images/lex-work-14.jpg": [1200, 1600],
+    "portfolio/liv/images/liv-portrait.jpg": [1200, 1264],
+    "portfolio/liv/images/liv-work-01.jpg": [1200, 1600],
+    "portfolio/liv/images/liv-work-02.jpg": [1200, 1600],
+    "portfolio/liv/images/liv-work-03.jpg": [1038, 1384],
+    "portfolio/liv/images/liv-work-04.jpg": [1200, 1598],
+    "portfolio/liv/images/liv-work-05.jpg": [1200, 1600],
+    "portfolio/liv/images/liv-work-06.jpg": [1200, 900],
+    "portfolio/liv/images/liv-work-07.jpg": [1200, 1343],
+    "portfolio/liv/images/liv-work-08.jpg": [1200, 900],
+    "portfolio/liv/images/liv-work-09.jpg": [1200, 1600],
+    "portfolio/liv/images/liv-work-10.jpg": [1200, 900],
+    "portfolio/liv/images/liv-work-11.jpg": [1200, 900],
+    "portfolio/liv/images/liv-work-12.jpg": [1200, 1600]
+  };
+
+  function setDims(im, src) {
+    if (!im || !src) return;
+    var m = /portfolio\/[^"']*$/.exec(src);
+    var d = m && IMG_DIMS[m[0]];
+    if (d) { im.setAttribute('width', d[0]); im.setAttribute('height', d[1]); }
+  }
+
   function srcFor(src) {
     src = fixImg(src);
     if (!src || /^(idb:|https?:|data:|blob:|\/|\.\.)/.test(src)) return src;
@@ -502,8 +569,8 @@
         var f = document.createElement('figure');
         if (w.ba) {
           var stage = document.createElement('div'); stage.className = 'ba-stage';
-          var aft = document.createElement('img'); aft.loading = 'lazy'; aft.src = w.ba.a; aft.alt = w.ba.acap || w.ba.title || ''; aft.draggable = false;
-          var bef = document.createElement('img'); bef.className = 'ba-before'; bef.src = w.ba.b; bef.alt = w.ba.bcap || ''; bef.draggable = false;
+          var aft = document.createElement('img'); aft.loading = 'lazy'; setDims(aft, w.ba.a); aft.src = w.ba.a; aft.alt = w.ba.acap || w.ba.title || ''; aft.draggable = false;
+          var bef = document.createElement('img'); bef.className = 'ba-before'; setDims(bef, w.ba.b); bef.src = w.ba.b; bef.alt = w.ba.bcap || ''; bef.draggable = false;
           /* A photo that cannot load (a library file removed, a bad path)
              hides its figure instead of leaving a broken frame. */
           aft.addEventListener('error', function () { f.hidden = true; });
@@ -514,7 +581,7 @@
           stage.append(aft, bef, lb, la, hd); wireBa(stage); f.appendChild(stage);
           var c2 = document.createElement('figcaption'); c2.textContent = (w.ba.title || w.cap || '') + (w.ba.story ? ' \u00b7 ' + w.ba.story : ''); f.appendChild(c2);
         } else {
-          var im = document.createElement('img'); im.loading = 'lazy'; im.src = srcFor(w.src); im.alt = w.alt || w.cap || '';
+          var im = document.createElement('img'); im.loading = 'lazy'; setDims(im, w.src); im.src = srcFor(w.src); im.alt = w.alt || w.cap || '';
           im.addEventListener('error', function () { f.hidden = true; });
           var c = document.createElement('figcaption'); c.textContent = w.cap || '';
           f.append(im, c);
