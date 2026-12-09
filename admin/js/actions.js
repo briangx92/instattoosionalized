@@ -374,7 +374,14 @@
     var s = st(), ch = OA.pendingChanges();
     if (!ch.length) return Promise.resolve({ ok: false, reason: 'There is nothing to publish.' });
     var bl = OA.liveBlockers(); if (bl.length) return Promise.resolve({ ok: false, reason: bl[0], blockers: bl });
-    var at = Date.now(), content = OA.publicContent(s.site, at), bad = OA.writeLive(content);
+    var at = Date.now(), content = OA.publicContent(s.site, at);
+    /* The browser-local photo check runs before the live copy is written:
+       this browser reads that copy back as the site, so a refused publish
+       that wrote it first would still look live and correct here while
+       visitors see nothing new. OA.pushLive checks again as a backstop. */
+    var refusal = OA.localPhotoRefusal(content);
+    if (refusal) return Promise.resolve({ ok: false, reason: refusal });
+    var bad = OA.writeLive(content);
     if (bad) return Promise.resolve({ ok: false, reason: bad });
     return OA.pushLive(content).then(function (pushBad) {
       if (pushBad) return { ok: false, reason: pushBad };

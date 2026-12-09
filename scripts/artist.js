@@ -523,7 +523,7 @@
     var ogT = document.querySelector('meta[property="og:title"]'); if (ogT) ogT.setAttribute('content', document.title);
     var ogD = document.querySelector('meta[property="og:description"]'); if (ogD) ogD.setAttribute('content', desc);
     var rootUrl = location.href.split('/view/pages/')[0];
-    var ogImg = (portrait && portrait.indexOf('idb:') !== 0) ? rootUrl + '/' + portrait : rootUrl + '/assets/instattoosionalized-logo.jpg';
+    var ogImg = (portrait && portrait.indexOf('idb:') !== 0) ? (portrait.indexOf('https:') === 0 ? portrait : rootUrl + '/' + portrait) : rootUrl + '/assets/instattoosionalized-logo.jpg';
     var ogI = document.querySelector('meta[property="og:image"]');
     if (ogI) ogI.setAttribute('content', ogImg);
     var twT = document.querySelector('meta[name="twitter:title"]'); if (twT) twT.setAttribute('content', document.title);

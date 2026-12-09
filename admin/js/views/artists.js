@@ -85,8 +85,39 @@
     Object.keys(f).forEach(function (k) { f[k].addEventListener('change', save); });
     var portraitBox = h('div', { class: 'portrait-edit' }, OA.img.el(a.portrait, 'Current main photo', 'portrait big'));
     var up = h('input', { type: 'file', accept: 'image/*', class: 'sr', 'aria-label': 'Choose a new main photo', on: { change: function () {
-      var file = up.files[0]; if (!file) return;
-      OA.img.compress(file, 1000).then(OA.img.put).then(function (id) { a.portrait = id; S.commit(); ui.toast('Main photo changed in the draft'); OA.rerender(); }).catch(function (e) { ui.fail(e.message); });
+      var file = up.files[0]; up.value = ''; if (!file) return;
+      /* The main photo uploads to the shop's server library, the same way
+         portfolio uploads do below: the draft carries the photo's server
+         URL, so publishing shows it to every visitor. A photo kept only
+         in this browser's store could never be published (the publish
+         step refuses browser-local pointers), so there is no local
+         fallback here: a failed upload leaves the old photo in place.
+         The input is cleared up front so picking the same file again
+         after a failure still fires, and disabled while the upload runs
+         so two quick picks cannot race. */
+      if (!OA.api || !OA.api.uploadPhoto) { ui.fail('Photo uploads are not available in this portal yet.'); return; }
+      var slug = a.slug;
+      up.disabled = true;
+      var t = ui.toast('Uploading the main photo...');
+      OA.img.compress(file, 1000).then(function (blob) {
+        return OA.api.uploadPhoto(slug, new File([blob], slug + '-portrait.jpg', { type: 'image/jpeg' }));
+      }).then(function (j) {
+        t();
+        /* The draft may have been replaced while the upload ran (another
+           tab saved, the draft was discarded, a backup restored), so the
+           artist is looked up again and the URL lands on the live record:
+           writing to the object captured above would report a change
+           that never saved. A save the browser refused is a failure too. */
+        var cur = OA.artist(slug);
+        if (!cur || cur.removedAt) throw new Error('That artist is gone, so the photo was not changed.');
+        cur.portrait = j.url; S.commit();
+        if (S.error) throw new Error(S.error);
+        ui.toast('Main photo changed in the draft');
+        /* Only the photo preview is refreshed: a full re-render would
+           throw away text still being typed in the fields beside it. */
+        OA.clear(portraitBox); portraitBox.appendChild(OA.img.el(cur.portrait, 'Current main photo', 'portrait big'));
+        up.disabled = false;
+      }).catch(function (e) { t(); up.disabled = false; ui.fail(e.message); });
     } } });
     var left = h('section', { class: 'card' }, h('h2', { text: 'On the website' }), h('div', { class: 'form-grid' }, ui.field('Name', f.name, 'Nicknames in quotes are fine.', 'span2'), ui.field('What they do', f.role, null, 'span2'), ui.field('Bio', f.bio, 'Plain paragraphs. A blank line starts a new paragraph.', 'span2')), saved);
     var right = h('div', {}, h('section', { class: 'card' }, h('h2', { text: 'Books' }), h('div', { class: 'form-grid' }, ui.field('Taking new clients', f.books, null, null, 'Open: the website offers this artist in the request form. Booked out: the site shows them as booked out instead, with the date below, so people know when to ask again.'), untilField)),
@@ -152,21 +183,12 @@
   /* ---------- portfolio ---------- */
   function portfolio(a) {
     var slug = a.slug, root = h('div', {}), grid = h('div', { class: 'tiles' }), info = h('p', { class: 'sub', 'aria-live': 'polite' }), filter = 'all', dragId = null;
-    var fileIn = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'sr', id: 'ph-up', 'aria-label': 'Choose photos to add' });
-    function add(files) {
-      var n = files.length; if (!n) return;
-      var t = ui.toast('Adding ' + OA.plural(n, 'photo') + '...');
-      act.addPhotos(slug, files).then(function (r) {
-        t(); r.failed.forEach(function (x) { ui.fail(x.msg); });
-        if (r.added) ui.toast(OA.plural(r.added, 'photo') + ' added, hidden until you show them and add a caption.');
-        OA.rerender();
-      }).catch(function (e) { t(); ui.fail('Photos could not be saved: ' + e.message); });
-    }
-    fileIn.addEventListener('change', function () { add(Array.prototype.slice.call(fileIn.files)); fileIn.value = ''; });
     /* Upload photo: straight to the shop's server library, so the photo
-       can be published to every visitor (the drop box above keeps photos
-       in this browser only). Same landing as a local add: hidden until
-       it has a caption and is shown. */
+       can be published to every visitor. The drop box points here too,
+       so adding a photo always lands in the library (a photo kept only
+       in this browser could never be published, so the old local add
+       is gone). Same landing as an add always had: hidden until it has
+       a caption and is shown. */
     var libIn = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'sr', id: 'ph-lib', 'aria-label': 'Choose photos to upload to the site library' });
     function addLib(files) {
       var n = files.length; if (!n) return;
@@ -178,13 +200,13 @@
       }).catch(function (e) { t(); ui.fail('Photos could not be uploaded: ' + e.message); });
     }
     libIn.addEventListener('change', function () { addLib(Array.prototype.slice.call(libIn.files)); libIn.value = ''; });
-    var drop = h('label', { class: 'dropzone', for: 'ph-up' }, h('strong', { text: 'Add photos' }), h('span', { text: 'Drop images here or choose them. They are resized and stay hidden until you show them.' }));
+    var drop = h('label', { class: 'dropzone', for: 'ph-lib' }, h('strong', { text: 'Add photos' }), h('span', { text: 'Drop images here or choose them. They upload to the site library and stay hidden until you show them.' }));
     ['dragenter', 'dragover'].forEach(function (ev) { drop.addEventListener(ev, function (e) { if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0) { e.preventDefault(); drop.classList.add('over'); } }); });
     ['dragleave', 'drop'].forEach(function (ev) { drop.addEventListener(ev, function () { drop.classList.remove('over'); }); });
-    drop.addEventListener('drop', function (e) { e.preventDefault(); add(Array.prototype.slice.call(e.dataTransfer.files || [])); });
+    drop.addEventListener('drop', function (e) { e.preventDefault(); addLib(Array.prototype.slice.call(e.dataTransfer.files || [])); });
     var seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' });
     [['all', 'All'], ['on', 'On the site'], ['off', 'Hidden']].forEach(function (o) { seg.appendChild(h('button', { type: 'button', class: 'seg-b' + (o[0] === filter ? ' on' : ''), 'data-f': o[0], text: o[1], on: { click: function () { filter = o[0]; OA.$$('.seg-b', seg).forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-f') === filter); }); draw(); } } })); });
-    root.appendChild(h('div', { class: 'toolbar' }, drop, fileIn, h('label', { class: 'btn small', for: 'ph-lib', text: 'Upload photo', title: 'Send photos to the website library on the shop server, so publishing shows them to every visitor.' }), libIn, seg)); root.appendChild(info); root.appendChild(grid);
+    root.appendChild(h('div', { class: 'toolbar' }, drop, h('label', { class: 'btn small', for: 'ph-lib', text: 'Upload photo', title: 'Send photos to the website library on the shop server, so publishing shows them to every visitor.' }), libIn, seg)); root.appendChild(info); root.appendChild(grid);
 
     function tile(p, idx, all) {
       var cap = ui.input(p.cap, { placeholder: 'Describe the piece', 'aria-label': 'Caption' }), sec = ui.select((SECTIONS.indexOf(p.sec) >= 0 ? SECTIONS : SECTIONS.concat([p.sec])).map(function (x) { return [x, x || 'No section']; }), p.sec, { 'aria-label': 'Section' });

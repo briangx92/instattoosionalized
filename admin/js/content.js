@@ -213,23 +213,28 @@
     return v;
   };
 
-  /* What the website needs to know about each artist, photo references included. Uploaded
-     photos resolve in the owner's browser from the portal photo store until the server
-     publish path lands at shipment. */
+  /* What the website needs to know about each artist, photo references included. Every
+     reference must be a file on the site or a server URL: a browser-local pointer
+     (idb:...) names a photo kept in one browser's own store, which no visitor can
+     load, and the publish step refuses any payload still carrying one
+     (OA.localPhotoRefusal below). */
   OA.artistsContent = function (site) {
     var taken = {};
     return (site.artists || []).map(function (a) {
       var socials = [];
       (a.socials || []).forEach(function (x) { var n = OA.socialNorm(x.p, x.h); if (n.ok) socials.push({ p: x.p, label: n.label, url: n.url }); });
       var v = OA.pageVar(a, taken); taken[v] = 1;
+      /* A removed artist's page does not open, so their photos never
+         travel: a browser-local pointer left on a removed record would
+         otherwise refuse every publish, including unrelated changes. */
       var work = [];
-      ((site.portfolio || {})[a.slug] || []).forEach(function (w) {
+      if (!a.removedAt) ((site.portfolio || {})[a.slug] || []).forEach(function (w) {
         if (!w || w.onSite === false || !w.src) return;
         var item = { src: w.src, cap: w.cap || '', date: w.date || '' };
         if (w.pair) item.ba = { a: w.pair.a || '', b: w.pair.b || '', acap: w.pair.acap || '', bcap: w.pair.bcap || '', title: w.cap || '', story: '' };
         work.push(item);
       });
-      return { slug: v, key: a.slug, name: a.name, nick: OA.nick(a), role: a.role || '', bio: a.bio || '', visible: !!a.visible && !a.removedAt, socials: socials, photo: a.portrait || '', work: work };
+      return { slug: v, key: a.slug, name: a.name, nick: OA.nick(a), role: a.role || '', bio: a.bio || '', visible: !!a.visible && !a.removedAt, socials: socials, photo: a.removedAt ? '' : (a.portrait || ''), work: work };
     });
   };
 
@@ -277,6 +282,85 @@
   };
   OA.clearLive = function () { try { localStorage.removeItem(OA.PUBLIC_KEY); localStorage.removeItem(OA.PREVIEW_KEY); } catch (e) { /* nothing to clear */ } };
 
+  /* Browser-local photo pointers (idb:...) name a photo kept in one browser's
+     own store: the file never reaches the server, so every other visitor's
+     browser finds nothing and the photo shows as a blank. The names of the
+     artists whose published record carries such a pointer, main photo or
+     shown work, so a refusal can say whose photo needs re-picking. */
+  OA.localPhotoArtists = function (content) {
+    function local(ref) { return typeof ref === 'string' && ref.indexOf('idb:') === 0; }
+    var out = [];
+    ((content && content.artists) || []).forEach(function (a) {
+      if (!a) return;
+      var main = local(a.photo), workBad = false;
+      (a.work || []).forEach(function (w) {
+        if (!w) return;
+        if (local(w.src)) workBad = true;
+        if (w.ba && (local(w.ba.a) || local(w.ba.b))) workBad = true;
+      });
+      if (main || workBad) out.push({ name: a.name || a.nick || a.slug || 'An artist', main: main, work: workBad });
+    });
+    return out;
+  };
+
+  /* A copy of the payload with the free-text fields blanked: prose (a
+     bio, a caption, a review quote) may legitimately quote anything,
+     including the letters of a pointer, and must never trip the publish
+     guard. Only fields that carry references are left standing. */
+  function proseFreeCopy(content) {
+    var c;
+    try { c = JSON.parse(JSON.stringify(content || {})); } catch (e) { return {}; }
+    (c.artists || []).forEach(function (a) {
+      if (!a) return;
+      a.name = ''; a.nick = ''; a.role = ''; a.bio = '';
+      (a.socials || []).forEach(function (x) { if (x) { x.label = ''; x.url = ''; } });
+      (a.work || []).forEach(function (w) {
+        if (!w) return;
+        w.cap = '';
+        if (w.ba) { w.ba.acap = ''; w.ba.bcap = ''; w.ba.title = ''; w.ba.story = ''; }
+      });
+    });
+    if (c.banner) c.banner.text = '';
+    (c.announcements || []).forEach(function (a) { if (a) { a.title = ''; a.body = ''; } });
+    if (c.policies) { c.policies.deposit = ''; c.policies.age = ''; c.policies.aftercare = ''; }
+    (c.quotes || []).forEach(function (q) { if (q) { q.text = ''; q.who = ''; } });
+    (c.services || []).forEach(function (s) { if (s) { s.name = ''; s.blurb = ''; } });
+    (c.prices || []).forEach(function (g) { if (!g) return; g.group = ''; g.items = (g.items || []).map(function () { return ['', '']; }); });
+    if (c.shop) c.shop.phone = '';
+    return c;
+  }
+
+  /* The refusal for a payload still carrying a browser-local photo, or ''
+     when the payload is clean and may be published. The refusal names
+     each kind of photo that is bad (main photo, work photos, or both),
+     because each is fixed a different way. A pointer anywhere outside
+     the artist records is refused too, without a name; the catch-all
+     scans the payload with prose blanked, so words someone typed can
+     never block a publish, while a real reference still does. */
+  OA.localPhotoRefusal = function (content) {
+    var bad = OA.localPhotoArtists(content);
+    if (bad.length) {
+      var names = bad.map(function (x) { return x.name; }).join(' and ');
+      var hasMain = bad.some(function (x) { return x.main; }), hasWork = bad.some(function (x) { return x.work; });
+      var what, fix;
+      if (hasMain && hasWork) {
+        what = 'main photos and work photos are';
+        fix = 'Pick the main photo again, and add the work photos again with the Add photos box, so they upload to the site library, then publish again.';
+      } else if (hasMain) {
+        what = 'main photo' + (bad.length > 1 ? 's are' : ' is');
+        fix = 'Pick the photo again so it uploads to the site library, then publish again.';
+      } else {
+        what = 'photo' + (bad.length > 1 ? 's are' : ' is');
+        fix = 'Add the photo again with the Add photos box, so it uploads to the site library, then publish again.';
+      }
+      return 'Not published: ' + names + '’s ' + what + ' only saved in this browser, so visitors would see a blank. ' + fix;
+    }
+    if (JSON.stringify(proseFreeCopy(content)).indexOf('idb:') !== -1) {
+      return 'Not published: a photo in this update is only saved in this browser, so visitors would see a blank. Add that photo again with the Add photos box, so it goes to the site library, then publish again.';
+    }
+    return '';
+  };
+
   /* The server copy: publishing also sends the content to the shop's server, so the
      public website can fetch it on any device, not just this browser. Resolves ''
      when the server stored it, or a sentence saying what went wrong. The local copy
@@ -284,6 +368,8 @@
      rides along (Authorization: Bearer ...) and opens the server door on its own;
      the Access cookie still works where it exists. */
   OA.pushLive = function (content) {
+    var refusal = OA.localPhotoRefusal(content);
+    if (refusal) return Promise.resolve(refusal);
     var base = '';
     var m = document.querySelector('meta[name="gcal-api"]'), v = m ? (m.getAttribute('content') || '').trim() : '';
     if (v) base = v.replace(/\/+$/, '');

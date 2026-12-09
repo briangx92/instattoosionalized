@@ -157,7 +157,7 @@ function renderSlotPage(template, slots, entry, view) {
   html = setMeta(html, 'property="og:url"', slotUrl);
   html = setMeta(html, 'name="twitter:title"', title);
   html = setMeta(html, 'name="twitter:description"', view.desc);
-  const ogImg = view.portrait ? ORIGIN + '/' + view.portrait : ORIGIN + '/assets/instattoosionalized-logo.jpg';
+  const ogImg = view.portrait ? (view.portrait.startsWith('https:') ? view.portrait : ORIGIN + '/' + view.portrait) : ORIGIN + '/assets/instattoosionalized-logo.jpg';
   html = setMeta(html, 'property="og:image"', ogImg);
   html = setMeta(html, 'name="twitter:image"', ogImg);
   html = html.replace('<link rel="canonical" href="https://instattoosionalized.net/view/pages/artist">',
