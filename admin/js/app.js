@@ -135,6 +135,7 @@
              own sign-in can open the calendar door. */
           if (OA.gcal) OA.gcal.connect().then(refreshView, refreshView);
           if (OA.live) OA.live.start();
+          syncLiveNote();
           return;
         }
         /* A real account whose stored role maps to nothing (a word
@@ -156,6 +157,18 @@
     if (!s) { signIn(); return; }
     OA.role = s; buildChrome(); updateChrome(); render();
     if (OA.live) OA.live.start();
+    syncLiveNote();
+  }
+  /* A portal that fell behind the live website (a publish landed from
+     another browser) catches up at sign-in when it has no unpublished
+     changes of its own. With changes waiting, nothing is overwritten:
+     the Publish tab offers the live copy instead. */
+  function syncLiveNote() {
+    if (!OA.syncLive) return;
+    OA.syncLive().then(function (r) {
+      if (r === 'pulled') { ui.toast('This portal was behind the live website, so it pulled the live artists and photos in.'); OA.rerender(); }
+      if (r === 'drift') { ui.toast('The live website is newer than this portal. See the Publish tab before publishing anything.'); OA.rerender(); }
+    });
   }
   window.addEventListener('hashchange', function () { if (OA.role) { render(); } });
   S.subscribe(function () { if (OA.role && main) { updateChrome(); } });

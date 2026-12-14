@@ -1,6 +1,8 @@
 /* How each artist hears about their appointments, and the Send schedule button.
-   The portal's own calendar is the one source of truth. Google Calendar, a phone calendar link and automatic digests are
-   ways to deliver it later and need the server. Today the manager's route works: build the message, open your own text or email app. */
+   The portal's own calendar is the one source of truth. Management works through Send schedule: build the message,
+   open your own text or email app. Calendar works through the server now: each artist has a private feed link
+   (Settings, Schedules) that their calendar app polls, served by the Worker from the master book. Email is
+   still a saved choice that needs the server. */
 (function () {
   'use strict';
   var OA = window.OA, h = OA.h;
@@ -10,8 +12,8 @@
     ['email', 'Email'],
     ['calendar', 'Calendar']
   ];
-  /* Only the manager route works without the server. The others are saved as a choice and say so. */
-  OA.NOTIFY_LIVE = { manager: true, email: false, calendar: false };
+  /* Management and Calendar work today. Email is saved as a choice and says so. */
+  OA.NOTIFY_LIVE = { manager: true, email: false, calendar: true };
   OA.NOTIFY_WHY = 'Needs the server. Until then, management uses Send schedule.';
   OA.emailOk = function (s) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || '').trim()); };
 

@@ -384,9 +384,15 @@
   }
 
   /* How each artist hears about their appointments. One list for the whole shop;
-     Edit opens that artist's full setting in place. The management route works
-     today; the rest are saved choices that need the server. */
+     Edit opens that artist's full setting in place. Management and Calendar
+     work today; Email is a saved choice that needs the server. */
   function delivery() {
+    var API = 'https://api.instattoosionalized.net';
+    function token() { return window.OA_LOCK && OA_LOCK.token ? OA_LOCK.token() : ''; }
+    function call(path, body) {
+      return fetch(API + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { status: r.status, data: d }; }); });
+    }
     var saved = h('div', { class: 'saved', 'aria-live': 'polite' }), card = h('section', { class: 'card narrow' }, h('h2', { text: 'How each artist gets their schedule' }),
       h('p', { class: 'note', text: 'The calendar in this portal is the schedule. Everyone on the team can see it. This is only how an artist hears about their own appointments. New artists start with Management, so nobody needs a calendar account. Phone numbers and emails here stay in the portal and never go on the website.' }));
     var chairs = OA.chairs().filter(function (c) { return c.slug !== 'piercing'; });
@@ -403,16 +409,52 @@
         chip.textContent = live ? 'Works now' : 'Needs the server';
         chip.className = 'chip ' + (live ? 'ok' : 'warn');
       }
-      var mode = ui.select(OA.NOTIFY_MODES, n.mode, { 'aria-label': c.name + ' schedule delivery' });
-      var phone = ui.input(n.phone, { 'aria-label': c.name + ' phone', placeholder: '10 digits', inputmode: 'tel' });
-      var email = ui.input(n.email, { 'aria-label': c.name + ' email', placeholder: 'name@example.com', type: 'email' });
+      var mode = ui.select(OA.NOTIFY_MODES, n.mode, { 'aria-label': c.name + ' schedule delivery', id: 'notify-' + c.slug + '-mode', name: 'notify-' + c.slug + '-mode' });
+      var phone = ui.input(n.phone, { 'aria-label': c.name + ' phone', placeholder: '10 digits', inputmode: 'tel', id: 'notify-' + c.slug + '-phone', name: 'notify-' + c.slug + '-phone' });
+      var email = ui.input(n.email, { 'aria-label': c.name + ' email', placeholder: 'name@example.com', type: 'email', id: 'notify-' + c.slug + '-email', name: 'notify-' + c.slug + '-email' });
       var why = h('p', { class: 'hint' });
-      function paintWhy() { why.textContent = OA.NOTIFY_LIVE[mode.value] ? 'Works now: use Send schedule on the Calendar page.' : OA.NOTIFY_WHY; why.className = 'hint' + (OA.NOTIFY_LIVE[mode.value] ? '' : ' warn'); }
-      mode.addEventListener('change', function () { OA.setNotify(c.slug, { mode: mode.value }); paintWhy(); paintSummary(); note(saved, 'Saved.'); });
+      function paintWhy() {
+        var live = !!OA.NOTIFY_LIVE[mode.value];
+        why.textContent = mode.value === 'calendar'
+          ? 'Works now: their booked appointments land on their own calendar through the link below.'
+          : live ? 'Works now: use Send schedule on the Calendar page.' : OA.NOTIFY_WHY;
+        why.className = 'hint' + (live ? '' : ' warn');
+      }
+      /* Calendar mode: the artist's private feed link, read from the
+         server (minted on first ask) and rotatable. The link is the
+         artist's key, so it only ever loads behind this sign-in. */
+      var feedLink = ui.input('', { readonly: true, 'aria-label': c.name + ' calendar link', id: 'notify-' + c.slug + '-link', name: 'notify-' + c.slug + '-link' });
+      var feedNote = h('p', { class: 'hint' });
+      var feedUrl = '';
+      var feedBox = h('div', { class: 'span2', hidden: 'hidden' },
+        ui.field('Their calendar link', feedLink),
+        h('div', { class: 'row' },
+          ui.btn('Copy link', function () { if (feedUrl) ui.copy(feedUrl); else ui.fail('The link is not ready yet.'); }, 'small'),
+          ui.btn('New link', function () {
+            ui.confirm('Make a new link for ' + c.name + '?', 'The old link stops working at once. ' + c.name + ' adds the new one in their calendar instead.', 'Make new link', true).then(function (ok) {
+              if (!ok) return;
+              call('/portal-cal-feed-rotate', { token: token(), artist: c.slug }).then(function (res) {
+                if (res.status === 200 && res.data && res.data.ok && res.data.url) { feedUrl = res.data.url; feedLink.value = feedUrl; note(saved, 'New link saved.'); return; }
+                ui.fail('That did not go through. Try again.');
+              }, function () { ui.fail('Could not reach the server. Try again.'); });
+            });
+          }, 'small')),
+        h('p', { class: 'hint', text: 'They add this link once in their phone or Google calendar, and their booked appointments show up there. Anyone holding the link can see their schedule, so it stays between you and them.' }),
+        feedNote);
+      function paintFeed() {
+        feedBox.hidden = mode.value !== 'calendar';
+        if (mode.value !== 'calendar' || feedUrl) return;
+        feedNote.textContent = 'Getting the link...';
+        call('/portal-cal-feed', { token: token(), artist: c.slug }).then(function (res) {
+          if (res.status === 200 && res.data && res.data.ok && res.data.url) { feedUrl = res.data.url; feedLink.value = feedUrl; feedNote.textContent = ''; return; }
+          feedNote.textContent = 'Could not get the link. Check the connection and open this again.';
+        }, function () { feedNote.textContent = 'Could not get the link. Check the connection and open this again.'; });
+      }
+      mode.addEventListener('change', function () { OA.setNotify(c.slug, { mode: mode.value }); paintWhy(); paintSummary(); paintFeed(); note(saved, 'Saved.'); });
       phone.addEventListener('change', function () { var v = phone.value.trim(); if (v && !OA.phoneOk(v)) { note(saved, OA.PHONE_MSG + ' Not saved.', true); return; } OA.setNotify(c.slug, { phone: v }); note(saved, 'Saved.'); });
       email.addEventListener('change', function () { var v = email.value.trim(); if (v && !OA.emailOk(v)) { note(saved, 'That does not look like an email address. Not saved.', true); return; } OA.setNotify(c.slug, { email: v }); note(saved, 'Saved.'); });
-      paintWhy(); paintSummary();
-      var editor = h('div', { class: 'form-grid', hidden: 'hidden' }, ui.field('How they hear', mode, null, 'span2'), ui.field('Phone', phone), ui.field('Email', email), h('div', { class: 'span2' }, why));
+      paintWhy(); paintSummary(); paintFeed();
+      var editor = h('div', { class: 'form-grid', hidden: 'hidden' }, ui.field('How they hear', mode, null, 'span2'), ui.field('Phone', phone), ui.field('Email', email), h('div', { class: 'span2' }, why), feedBox);
       var btn = ui.btn('Edit', function () {
         var opening = !!editor.hidden;
         if (openEditor && openEditor !== editor) { openEditor.hidden = true; if (openBtn) openBtn.textContent = 'Edit'; }
