@@ -1,8 +1,8 @@
-/* Site: the public website's hours, banner, announcements, prices, services, policies and reviews. Edits are a draft until published. */
+/* Site: the public website's hours, banner, announcements, home page photos, prices, services, policies and reviews. Edits are a draft until published. */
 (function () {
   'use strict';
   var OA = window.OA, h = OA.h, S = OA.store, ui = OA.ui, act = OA.act;
-  var TABS = [['hours', 'Hours and contact'], ['banner', 'Banner'], ['announcements', 'Announcements'], ['prices', 'Prices'], ['services', 'Services'], ['policies', 'Policies'], ['reviews', 'Reviews'], ['publish', 'Publish']];
+  var TABS = [['hours', 'Hours and contact'], ['banner', 'Banner'], ['announcements', 'Announcements'], ['photos', 'Home photos'], ['prices', 'Prices'], ['services', 'Services'], ['policies', 'Policies'], ['reviews', 'Reviews'], ['publish', 'Publish']];
 
   function draftNote(el, msg, bad) { el.className = 'saved' + (bad ? ' bad' : ''); el.textContent = msg; }
   var SAVED = 'Saved to the draft. Not on the live site until you publish.';
@@ -92,6 +92,452 @@
       list.push({ id: OA.uid('an'), kind: 'notice', title: '', body: '', link: '', start: OA.todayISO(), end: '', pinned: false }); S.commit(); OA.updateChrome(); OA.rerender();
     }, 'primary'));
     return root;
+  }
+
+  /* ---------- home page photos ---------- */
+  /* The integrated design (Brian, approved 2026-12-14): the book on top
+     exactly as the home page shows it, and one tools card under it with
+     three tools, one visible at a time. Groups decides who feeds the
+     book while nobody has picked photos; Grab pulls in newest photos
+     with a live preview; Pick photos is the by-hand work: the picks
+     list and the grouped library. View state lives in module vars so
+     it survives the rerender every edit causes. */
+  var toolTab = 'groups';
+  var picksMode = 'book';
+  var picksPage = 0;
+  var libOpen = '';
+  var libShown = {};
+  var gCounts = null;
+  var photosWide = null;
+  var hpLockAt = 0;
+
+  function tipPair(label, text) {
+    var t = h('div', { class: 'hint tip-text', hidden: true, text: text });
+    var b = h('button', { type: 'button', class: 'tip-btn', 'aria-expanded': 'false', 'aria-label': label, text: '?', on: { click: function () { t.hidden = !t.hidden; b.setAttribute('aria-expanded', String(!t.hidden)); } } });
+    return { btn: b, text: t };
+  }
+  function fmtPhotoDate(d) {
+    if (!d || !/^\d{4}-\d{2}-\d{2}/.test(d)) return '';
+    return OA.fmtShort(d) + ', ' + d.slice(0, 4);
+  }
+
+  function photos(site) {
+    if (!Array.isArray(site.homePhotos)) site.homePhotos = [];
+    if (site.homeGroups !== null && !Array.isArray(site.homeGroups)) site.homeGroups = null;
+    if (!Array.isArray(site.artists)) site.artists = [];
+    if (!site.portfolio) site.portfolio = {};
+    var MAX = OA.LIMITS.homeMax;
+    var picks = site.homePhotos;
+    var artists = site.artists.filter(function (a) { return !a.removedAt; });
+    var bySrc = {};
+    artists.forEach(function (a) {
+      (site.portfolio[a.slug] || []).forEach(function (p) { if (p.src && !bySrc[p.src]) bySrc[p.src] = { a: a, p: p }; });
+    });
+    function ownPhotos(a) { return OA.recentPicks(site, 9999, a.slug); }
+    function dateOf(src) { var w = bySrc[src]; return w && w.p.date ? w.p.date : ''; }
+    function capOf(src, cap) { return cap || (bySrc[src] ? bySrc[src].p.cap || '' : ''); }
+    function onSlugs() { return Array.isArray(site.homeGroups) ? site.homeGroups.slice() : artists.map(function (a) { return a.slug; }); }
+    function isOn(a) { return onSlugs().indexOf(a.slug) >= 0; }
+    function roundRobin(lists, cap) {
+      var out = [], seen = {}, i = 0;
+      while (out.length < cap && lists.some(function (l) { return i < l.length; })) {
+        lists.forEach(function (l) { var p = l[i]; if (p && out.length < cap && !seen[p.src]) { seen[p.src] = 1; out.push(p); } });
+        i++;
+      }
+      return out;
+    }
+    function autoFill() {
+      var lists = artists.filter(isOn).map(ownPhotos);
+      return roundRobin(lists, MAX).map(function (p) { return { src: p.src, cap: p.cap || '', d: dateOf(p.src) }; });
+    }
+    function effective() {
+      if (picks.length) return picks.map(function (p) { return { src: p.src, cap: p.cap || '', d: dateOf(p.src) }; });
+      return autoFill();
+    }
+    function commit() { S.commit(); OA.updateChrome(); OA.rerender(); }
+    /* A double-click must not land twice: after a change the rerender
+       puts a different photo's button under the same spot, so a second
+       click within a beat is the same action, not a new decision. */
+    function lockOk() { var t = Date.now(); if (t - hpLockAt < 350) return false; hpLockAt = t; return true; }
+
+    var root = h('div', {});
+
+    /* ----- the book, as the home page shows it ----- */
+    var bookItems = effective();
+    var auto = !picks.length;
+    var bookTip = tipPair('About this book', 'The book as it appears on the home page. The tag says whether it is filling itself or showing your picks.');
+    var bookCard = h('section', { class: 'card' },
+      h('div', { class: 'row' }, h('h2', { text: 'See recent work' }), ui.chip(auto ? 'Automatic' : 'Your picks', auto ? '' : 'ok'), bookTip.btn),
+      bookTip.text);
+    if (!bookItems.length) {
+      bookCard.appendChild(h('p', { class: 'note', text: artists.length ? 'The book is empty. Switch a group on in the Groups tool, or pick photos by hand in Pick photos.' : 'The book is empty. Add an artist first, on the Artists tab.' }));
+    } else {
+      var grid = h('div', { class: 'hp-book' });
+      bookItems.forEach(function (p) {
+        var w = bySrc[p.src];
+        var imgWrap = h('div', { class: 'hp-bimg' }, OA.img.el(p.src, p.cap || 'Portfolio photo', ''));
+        if (w) imgWrap.appendChild(h('span', { class: 'hp-pill', text: OA.nick(w.a) }));
+        grid.appendChild(h('article', { class: 'hp-btile' }, imgWrap,
+          h('div', { class: 'hp-bcap', text: p.cap || 'Untitled' }),
+          h('div', { class: 'hp-bdate', text: fmtPhotoDate(p.d) })));
+      });
+      bookCard.appendChild(grid);
+      var names = artists.filter(isOn).map(function (a) { return OA.nick(a); });
+      bookCard.appendChild(h('p', { class: 'note', text: auto
+        ? bookItems.length + (bookItems.length === 1 ? ' photo' : ' photos') + ' · from ' + names.join(', ') + ' · newest first, spread evenly.'
+        : bookItems.length + (bookItems.length === 1 ? ' photo' : ' photos') + ' · your picks, in book order.' }));
+    }
+    root.appendChild(bookCard);
+
+    /* ----- the tools ----- */
+    var toolsTip = tipPair('About the tools', 'One tool at a time. Groups decides who feeds the book, Grab pulls in newest photos, Pick photos is the by-hand work.');
+    var tools = h('section', { class: 'card' },
+      h('div', { class: 'row' }, h('h3', { text: 'Book tools' }), toolsTip.btn),
+      toolsTip.text);
+    var seg = h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Book tools' });
+    [['groups', 'Groups'], ['grab', 'Grab'], ['pick', 'Pick photos']].forEach(function (t) {
+      seg.appendChild(h('button', { type: 'button', class: 'seg-b' + (toolTab === t[0] ? ' on' : ''), text: t[1], on: { click: function () { toolTab = t[0]; OA.rerender(); } } }));
+    });
+    if (!artists.length) {
+      tools.appendChild(h('p', { class: 'note', text: 'Add an artist first, on the Artists tab. Their photos will show up here.' }));
+    } else {
+      tools.appendChild(seg);
+      if (toolTab === 'groups') tools.appendChild(groupsPanel());
+      if (toolTab === 'grab') tools.appendChild(grabPanel());
+      if (toolTab === 'pick') tools.appendChild(pickPanel());
+    }
+    root.appendChild(tools);
+    return root;
+
+    /* ----- Groups: who feeds the book ----- */
+    function groupsPanel() {
+      var panel = h('div', { style: 'margin-top:12px' });
+      var gt = tipPair('About groups', 'Whoever is switched on feeds the book when nobody has picked photos by hand.');
+      panel.appendChild(h('div', { class: 'row' }, h('span', { class: 'hp-ptitle', text: 'Groups in the book' }), gt.btn));
+      panel.appendChild(gt.text);
+      if (picks.length) panel.appendChild(h('p', { class: 'note', text: 'Your picks are showing, so the book is not drawing from the groups right now.' }));
+      artists.forEach(function (a) {
+        var on = isOn(a);
+        var sw = h('button', { type: 'button', class: 'hp-sw' + (on ? ' on' : ''), role: 'switch', 'aria-checked': String(on), 'aria-label': a.name + ' in the book' });
+        var row = h('div', { class: 'hp-grow' + (on ? '' : ' off'), on: { click: function () { setGroup(a, !isOn(a)); } } },
+          h('div', { class: 'hp-gt' },
+            h('div', { class: 'hp-gname', text: a.name }),
+            h('div', { class: 'hp-gc', text: ownPhotos(a).length + ' photos · ' + (on ? 'in the book' : 'not in the book') })),
+          sw);
+        panel.appendChild(row);
+      });
+      return panel;
+    }
+    function setGroup(a, want) {
+      var cur = onSlugs(), i = cur.indexOf(a.slug);
+      if (want && i < 0) cur.push(a.slug);
+      if (!want && i >= 0) cur.splice(i, 1);
+      var all = artists.map(function (x) { return x.slug; });
+      site.homeGroups = (cur.length === all.length && all.every(function (s) { return cur.indexOf(s) >= 0; })) ? null : cur;
+      commit();
+    }
+
+    /* ----- Grab: newest photos by count, with a preview ----- */
+    function grabCounts() {
+      if (!gCounts) { gCounts = { all: 5 }; artists.forEach(function (a) { gCounts[a.slug] = 0; }); }
+      artists.forEach(function (a) { if (gCounts[a.slug] == null) gCounts[a.slug] = 0; });
+      if (gCounts.all == null) gCounts.all = 0;
+      return gCounts;
+    }
+    function grabPlan() {
+      var counts = grabCounts();
+      var pickedSet = {};
+      picks.forEach(function (p) { pickedSet[p.src] = 1; });
+      var plan = [], inPlan = {}, room = MAX - picks.length;
+      function take(p) { if (p && !pickedSet[p.src] && !inPlan[p.src] && plan.length < room) { inPlan[p.src] = 1; plan.push({ src: p.src, cap: p.cap || '' }); } }
+      artists.forEach(function (a) {
+        var want = counts[a.slug] || 0;
+        if (!want) return;
+        var got = 0;
+        ownPhotos(a).forEach(function (p) { if (got < want) { var b = plan.length; take(p); if (plan.length > b) got++; } });
+        if (got < want) {
+          var lists = artists.map(ownPhotos), i = 0;
+          while (got < want && lists.some(function (l) { return i < l.length; })) {
+            lists.forEach(function (l) { if (got < want) { var b = plan.length; take(l[i]); if (plan.length > b) got++; } });
+            i++;
+          }
+        }
+      });
+      var spread = counts.all || 0;
+      if (spread) {
+        var lists2 = artists.map(ownPhotos), i2 = 0, got2 = 0;
+        while (got2 < spread && lists2.some(function (l) { return i2 < l.length; })) {
+          lists2.forEach(function (l) { if (got2 < spread) { var b = plan.length; take(l[i2]); if (plan.length > b) got2++; } });
+          i2++;
+        }
+      }
+      return plan;
+    }
+    function grabPanel() {
+      var counts = grabCounts();
+      var panel = h('div', { style: 'margin-top:12px' });
+      var gt = tipPair('About grab', 'Stacks onto the picks; what is already picked stays put. If an artist runs short, the rest tops up from the other artists’ newest. The preview shows exactly which photos would come in, in the order they would land.');
+      panel.appendChild(h('div', { class: 'row' }, h('span', { class: 'hp-ptitle', text: 'Grab recent photos' }), gt.btn));
+      panel.appendChild(gt.text);
+      var chips = h('div', { class: 'hp-chips' });
+      function chip(key, label, wide) {
+        var c = h('div', { class: 'hp-chip' + (wide ? ' wide' : '') + (counts[key] > 0 ? ' on' : '') });
+        var minus = h('button', { type: 'button', class: 'hp-step', text: '−', 'aria-label': 'One less from ' + label, on: { click: function () { counts[key] = Math.max(0, (counts[key] || 0) - 1); OA.rerender(); } } });
+        if (!counts[key]) minus.disabled = true;
+        var plus = h('button', { type: 'button', class: 'hp-step', text: '+', 'aria-label': 'One more from ' + label, on: { click: function () { counts[key] = Math.min(MAX, (counts[key] || 0) + 1); OA.rerender(); } } });
+        if (counts[key] >= MAX) plus.disabled = true;
+        c.appendChild(h('span', { class: 'hp-cn', text: label }));
+        c.appendChild(minus);
+        c.appendChild(h('span', { class: 'hp-cnt', text: String(counts[key] || 0) }));
+        c.appendChild(plus);
+        return c;
+      }
+      artists.forEach(function (a) { chips.appendChild(chip(a.slug, OA.nick(a), false)); });
+      chips.appendChild(chip('all', 'Spread across everyone', true));
+      panel.appendChild(chips);
+      var plan = grabPlan();
+      var total = counts.all || 0;
+      artists.forEach(function (a) { total += counts[a.slug] || 0; });
+      var parts = [];
+      artists.forEach(function (a) { if (counts[a.slug]) parts.push(counts[a.slug] + ' from ' + OA.nick(a)); });
+      if (counts.all) parts.push(counts.all + ' spread across everyone');
+      var tallyTxt = 'That grabs ' + plan.length + (plan.length === 1 ? ' photo' : ' photos') + ': ' + parts.join(', ') + '.';
+      if (plan.length < total) {
+        var room = MAX - picks.length;
+        tallyTxt += room <= 0 ? ' The book is full.' : (plan.length >= room ? ' The book only has room for ' + room + ' more.' : ' Only ' + plan.length + ' unpicked ' + (plan.length === 1 ? 'photo is' : 'photos are') + ' left to grab.');
+      }
+      panel.appendChild(h('p', { class: 'note', style: 'margin:10px 0', text: !total ? 'Tap + on an artist first, to say how many to grab.' : tallyTxt }));
+      if (plan.length) {
+        var prev = h('div', { class: 'hp-gprev' });
+        prev.appendChild(h('span', { class: 'hp-glab', text: 'These come in, in this order:' }));
+        plan.forEach(function (p, i) {
+          var w = bySrc[p.src];
+          var th = h('div', { class: 'hp-gth' }, OA.img.el(p.src, p.cap || 'Portfolio photo', ''));
+          th.appendChild(h('span', { class: 'hp-gn', text: String(i + 1) }));
+          if (w) th.appendChild(h('span', { class: 'hp-ga', text: OA.nick(w.a) }));
+          prev.appendChild(th);
+        });
+        panel.appendChild(prev);
+      }
+      panel.appendChild(ui.btn('Grab them', function () {
+        if (!lockOk()) return;
+        if (!total) { ui.fail('Tap + on an artist first, to say how many to grab.'); return; }
+        var fresh = grabPlan();
+        if (!fresh.length) { ui.fail(picks.length >= MAX ? 'The book is already full (' + MAX + '). Remove some first.' : 'Those photos are already in the book.'); return; }
+        fresh.forEach(function (p) { picks.push({ src: p.src, cap: p.cap || '' }); });
+        gCounts = { all: 0 };
+        commit();
+        ui.toast('Grabbed ' + fresh.length + (fresh.length === 1 ? ' photo' : ' photos') + ' for the home page.');
+      }, 'primary'));
+      return panel;
+    }
+
+    /* ----- Pick photos: the picks list and the library ----- */
+    function pickPanel() {
+      var panel = h('div', { style: 'margin-top:12px' });
+      var head = h('div', { class: 'row' }, h('span', { class: 'hp-ptitle', text: 'Picked for the home page (' + bookItems.length + ' of ' + MAX + ')' }));
+      if (auto) head.appendChild(ui.chip('Automatic'));
+      var pt = tipPair('About the picks', 'The number on each photo is its place in the book. The By artist and Newest first views only rearrange this list on screen; the book order is what ships.');
+      head.appendChild(pt.btn);
+      panel.appendChild(head);
+      panel.appendChild(pt.text);
+      panel.appendChild(h('p', { class: 'note', text: auto ? 'Filling itself from the groups that are switched on.' : 'Views rearrange this list on screen only; the book order is what ships.' }));
+      var segRow = h('div', { class: 'row' });
+      var seg2 = h('div', { class: 'seg', 'aria-label': 'How to arrange the picks' });
+      [['book', 'Book order'], ['artist', 'By artist'], ['new', 'Newest first']].forEach(function (m) {
+        seg2.appendChild(h('button', { type: 'button', class: 'seg-b' + (picksMode === m[0] ? ' on' : ''), text: m[1], on: { click: function () { picksMode = m[0]; picksPage = 0; OA.rerender(); } } }));
+      });
+      segRow.appendChild(seg2);
+      if (picks.length) segRow.appendChild(ui.btn('Remove all', function () { if (!lockOk()) return; site.homePhotos = []; picksPage = 0; commit(); }, 'small quiet'));
+      panel.appendChild(segRow);
+      renderPickList(panel);
+      var lt = tipPair('About the library', 'Grouped, and closed until you open one. Artist groups show eight at a time with a Show more. A photo that is in the book leaves its group until you remove it.');
+      panel.appendChild(h('div', { class: 'row', style: 'margin-top:20px' }, h('span', { class: 'hp-ptitle', text: 'Photo library' }), lt.btn));
+      panel.appendChild(lt.text);
+      renderLibrary(panel);
+      return panel;
+    }
+    function pickItems() {
+      return bookItems.map(function (p, i) { return { p: p, slot: i + 1, pi: auto ? -1 : i }; });
+    }
+    function renderPickList(panel) {
+      var items = pickItems();
+      var wide = window.innerWidth >= 860;
+      photosWide = wide;
+      if (picksMode === 'artist') {
+        artists.forEach(function (a) {
+          var mine = items.filter(function (it) { var w = bySrc[it.p.src]; return w && w.a.slug === a.slug; });
+          if (!mine.length) return;
+          panel.appendChild(h('div', { class: 'hp-ghead' },
+            h('span', { style: 'flex:1', text: a.name + ' ' }),
+            h('span', { class: 'note', text: '· ' + mine.length + (mine.length === 1 ? ' photo' : ' photos') })));
+          if (wide) panel.appendChild(pickTiles(mine, false));
+          else panel.appendChild(pickRows(mine, false, false));
+        });
+        return;
+      }
+      var ordered = items;
+      if (picksMode === 'new') ordered = items.slice().sort(function (x, y) { return (y.p.d || '') < (x.p.d || '') ? -1 : (y.p.d || '') > (x.p.d || '') ? 1 : x.slot - y.slot; });
+      if (wide) panel.appendChild(pickTiles(ordered, picksMode === 'book'));
+      else panel.appendChild(pickRows(ordered, true, picksMode === 'book'));
+    }
+    function pickTiles(items, canDrag) {
+      var grid = h('div', { class: 'hp-pgrid' });
+      var dragI = null;
+      items.forEach(function (it) {
+        var p = it.p, w = bySrc[p.src];
+        var t = h('article', { class: 'hp-ptile' });
+        if (!auto && canDrag) t.draggable = true;
+        var im = h('div', { class: 'hp-pimg' }, OA.img.el(p.src, p.cap || 'Home page photo', ''));
+        im.appendChild(h('span', { class: 'hp-num', text: String(it.slot) }));
+        t.appendChild(im);
+        t.appendChild(h('div', { class: 'hp-pcap', text: p.cap || (w ? 'Photo by ' + OA.nick(w.a) : 'Home page photo') }));
+        if (p.d) t.appendChild(h('div', { class: 'hp-pdate', text: fmtPhotoDate(p.d) }));
+        if (!auto) {
+          t.appendChild(ui.btn('Remove', function () { if (!lockOk()) return; picks.splice(it.pi, 1); commit(); }, 'small quiet'));
+          if (canDrag) {
+            t.addEventListener('dragstart', function (e) { dragI = it.pi; t.classList.add('dragging'); try { e.dataTransfer.setData('text/plain', String(it.pi)); e.dataTransfer.effectAllowed = 'move'; } catch (x) { /* some browsers need this wrapped */ } });
+            t.addEventListener('dragend', function () { dragI = null; t.classList.remove('dragging'); });
+            t.addEventListener('dragover', function (e) { if (dragI !== null && dragI !== it.pi) e.preventDefault(); });
+            t.addEventListener('drop', function (e) { e.preventDefault(); if (dragI !== null && dragI !== it.pi) { act.moveHomePhoto(dragI, it.pi); OA.updateChrome(); OA.rerender(); } });
+          }
+        }
+        grid.appendChild(t);
+      });
+      return grid;
+    }
+    function pickRows(items, paged, canReorder) {
+      var wrap = h('div', {});
+      var pages = 1, shown = items;
+      if (paged) {
+        pages = Math.max(1, Math.ceil(items.length / 5));
+        if (picksPage >= pages) picksPage = pages - 1;
+        if (picksPage < 0) picksPage = 0;
+        shown = items.slice(picksPage * 5, picksPage * 5 + 5);
+      }
+      var dragI = null;
+      shown.forEach(function (it) {
+        var p = it.p, w = bySrc[p.src];
+        var row = h('div', { class: 'hp-prow' });
+        if (!auto && canReorder) {
+          row.draggable = true;
+          row.appendChild(h('span', { class: 'hp-hnd', text: '≡' }));
+        }
+        row.appendChild(OA.img.el(p.src, p.cap || 'Home page photo', 'hp-prowimg'));
+        var cap = h('span', { class: 'hp-prowcap', text: it.slot + '. ' + (p.cap || (w ? 'Photo by ' + OA.nick(w.a) : 'Home page photo')) });
+        if (p.d) cap.appendChild(h('small', { text: fmtPhotoDate(p.d) }));
+        row.appendChild(cap);
+        if (!auto) {
+          if (canReorder) {
+            row.appendChild(ui.btn('↑', function () { act.moveHomePhotoBy(it.pi, -1); OA.updateChrome(); OA.rerender(); }, 'small quiet'));
+            row.appendChild(ui.btn('↓', function () { act.moveHomePhotoBy(it.pi, 1); OA.updateChrome(); OA.rerender(); }, 'small quiet'));
+          }
+          row.appendChild(ui.btn('Remove', function () { if (!lockOk()) return; picks.splice(it.pi, 1); commit(); }, 'small quiet'));
+          if (canReorder) {
+            row.addEventListener('dragstart', function (e) { dragI = it.pi; row.classList.add('dragging'); try { e.dataTransfer.setData('text/plain', String(it.pi)); e.dataTransfer.effectAllowed = 'move'; } catch (x) { /* some browsers need this wrapped */ } });
+            row.addEventListener('dragend', function () { dragI = null; row.classList.remove('dragging'); });
+            row.addEventListener('dragover', function (e) { if (dragI !== null && dragI !== it.pi) e.preventDefault(); });
+            row.addEventListener('drop', function (e) { e.preventDefault(); if (dragI !== null && dragI !== it.pi) { act.moveHomePhoto(dragI, it.pi); OA.updateChrome(); OA.rerender(); } });
+          }
+        }
+        wrap.appendChild(row);
+      });
+      if (paged && pages > 1) {
+        var pg = h('div', { class: 'hp-pager' });
+        var pv = ui.btn('‹ Prev', function () { picksPage--; OA.rerender(); }, 'small quiet'); if (!picksPage) pv.disabled = true;
+        var nx = ui.btn('Next ›', function () { picksPage++; OA.rerender(); }, 'small quiet'); if (picksPage >= pages - 1) nx.disabled = true;
+        pg.appendChild(pv);
+        pg.appendChild(h('span', { class: 'note', text: 'Page ' + (picksPage + 1) + ' of ' + pages }));
+        pg.appendChild(nx);
+        wrap.appendChild(pg);
+      }
+      return wrap;
+    }
+
+    /* ----- the library: grouped, closed until opened ----- */
+    function chevEl(open) {
+      var c = h('span', { class: 'hp-chev' + (open ? ' open' : '') });
+      c.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+      return c;
+    }
+    function libTile(p, showName) {
+      var t = h('article', { class: 'hp-tile' });
+      var wrap = h('div', { class: 'hp-timg' }, OA.img.el(p.src, p.cap || 'Portfolio photo', ''));
+      if (showName) { var w = bySrc[p.src]; if (w) wrap.appendChild(h('span', { class: 'hp-pill', text: OA.nick(w.a) })); }
+      var add = h('button', { type: 'button', class: 'hp-addbtn', text: '+', title: 'Add this photo', 'aria-label': 'Add this photo', on: { click: function () {
+        if (!lockOk()) return;
+        if (picks.length >= MAX) { ui.fail('That is the most the home page book can hold (' + MAX + '). Remove one first.'); return; }
+        picks.push({ src: p.src, cap: p.cap || '' });
+        commit();
+      } } });
+      wrap.appendChild(add);
+      t.appendChild(wrap);
+      return t;
+    }
+    function renderLibrary(panel) {
+      var pickedSet = {};
+      picks.forEach(function (p) { pickedSet[p.src] = 1; });
+      var allPool = OA.recentPicks(site, 9999, '');
+      var groups = [{ key: 'new', title: 'Newest photos', count: 'Latest 12 across everyone', photos: allPool.filter(function (p) { return !pickedSet[p.src]; }).slice(0, 12), mixed: true }];
+      artists.forEach(function (a) {
+        var own = ownPhotos(a);
+        groups.push({ key: a.slug, title: a.name, count: own.length + (own.length === 1 ? ' photo' : ' photos'), total: own.length, photos: own.filter(function (p) { return !pickedSet[p.src]; }), mixed: false, slug: a.slug });
+      });
+      var anyPhotos = groups.some(function (g) { return g.photos.length; }) || artists.some(function (a) { return ownPhotos(a).length; });
+      if (!anyPhotos) { panel.appendChild(h('p', { class: 'note', text: 'No artist photos are on the website yet. Add photos on an artist’s page first.' })); return; }
+      groups.forEach(function (g) {
+        var open = libOpen === g.key;
+        var box = h('div', { class: 'hp-lgroup' });
+        var head = h('div', { class: 'hp-lhead', tabindex: '0', role: 'button', 'aria-expanded': String(open) });
+        head.appendChild(chevEl(open));
+        head.appendChild(h('span', { class: 'hp-lt', text: g.title }));
+        if (g.slug) {
+          var mine = picks.filter(function (x) { var w = bySrc[x.src]; return w && w.a.slug === g.slug; }).length;
+          if (mine > 0) head.appendChild(ui.btn('Remove all', function (e) {
+            if (e && e.stopPropagation) e.stopPropagation();
+            if (!lockOk()) return;
+            site.homePhotos = picks.filter(function (x) { var w = bySrc[x.src]; return !(w && w.a.slug === g.slug); });
+            commit();
+          }, 'small quiet'));
+        }
+        head.appendChild(h('span', { class: 'hp-lc', text: g.count }));
+        head.addEventListener('click', function () { libOpen = open ? '' : g.key; OA.rerender(); });
+        head.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); libOpen = open ? '' : g.key; OA.rerender(); } });
+        box.appendChild(head);
+        if (open) {
+          var body = h('div', { class: 'hp-lbody' });
+          if (!g.photos.length) {
+            body.appendChild(h('p', { class: 'note', text: 'Everything in this group is already in the book.' }));
+          } else {
+            var n = g.mixed ? g.photos.length : (libShown[g.key] || 8);
+            var tiles = h('div', { class: 'hp-tiles' });
+            g.photos.slice(0, n).forEach(function (p) { tiles.appendChild(libTile(p, g.mixed)); });
+            body.appendChild(tiles);
+            if (!g.mixed && g.photos.length > n) {
+              var left = g.photos.length - n;
+              body.appendChild(ui.btn('Show more · ' + left + ' left', function () { libShown[g.key] = n + 8; OA.rerender(); }, 'hp-showmore'));
+            }
+          }
+          box.appendChild(body);
+        }
+        panel.appendChild(box);
+      });
+    }
+  }
+
+  /* Keep the picks layout honest when the window crosses the desktop
+     breakpoint, the way the scratch design switched tiles and rows. */
+  if (typeof window !== 'undefined' && !window.__hpResize) {
+    window.__hpResize = true;
+    window.addEventListener('resize', function () {
+      var w = window.innerWidth >= 860;
+      if (photosWide !== null && w !== photosWide) {
+        photosWide = w;
+        /* Only the photos view cares about the breakpoint; a resize on
+           another view must never rerender it out from under typing. */
+        if (document.querySelector('.hp-book') && OA.rerender) OA.rerender();
+      }
+    });
   }
 
   /* ---------- prices ---------- */
@@ -206,6 +652,26 @@
     var root = h('div', {}), ch = OA.pendingChanges(), bl = OA.publishBlockers(), blLive = OA.liveBlockers(), blOther = bl.filter(function (b) { return blLive.indexOf(b) < 0; }), owner = OA.role.kind === 'owner';
     var pub = S.state.published;
     root.appendChild(h('p', { class: 'sub', text: 'Last published ' + OA.fmtStamp(pub.at) + ' by ' + pub.by + '.' }));
+    if (OA.livePull) {
+      var drift = h('section', { class: 'card' },
+        h('h2', { text: 'The live website is newer than this portal' }),
+        h('p', { text: 'The website was published again on ' + OA.fmtStamp(OA.livePull.at) + ', from another browser, and this portal still holds the older artists and photos. Publishing from here would put the old copy back over them.' }));
+      if (owner) {
+        drift.appendChild(h('div', { class: 'row' }, ui.btn('Pull the live copy in', function () {
+          ui.confirm('Replace this draft with the live copy?', 'Your unpublished changes here are replaced by what is on the website now. Requests, appointments and clients are not touched.', 'Pull it in', false).then(function (ok) {
+            if (!ok) return;
+            OA.applyLivePull().then(function (done) {
+              if (done) { ui.toast('Pulled the live copy in. This portal now matches the website.'); OA.rerender(); }
+              else ui.fail('The live website could not be reached, so nothing was pulled in. Check the connection, then try again.');
+            });
+          });
+        }, 'primary')));
+      } else {
+        drift.appendChild(h('p', { class: 'note', text: 'Only the shop owner can pull the live copy in.' }));
+      }
+      root.appendChild(drift);
+    }
+    if (OA.liveCheckFailed) root.appendChild(h('p', { class: 'note', text: 'The live website could not be checked at sign-in, so this portal may be behind it. Publishing checks again and will not go ahead blind.' }));
     if (!ch.length) root.appendChild(ui.empty('Nothing waiting to publish', 'The live site matches the draft. Changes you make on the other Site tabs and on Artists appear here first.'));
     else {
       var by = {}, order = [];
@@ -256,7 +722,7 @@
       TABS.forEach(function (t) { sub.appendChild(ui.link(t[1] + (t[0] === 'publish' && n ? ' (' + n + ')' : ''), '#/site/' + t[0], 'subtab' + (tab === t[0] ? ' on' : ''))); });
       root.appendChild(sub);
       if (!known) { root.appendChild(ui.empty('That section does not exist', null, ui.link('Hours and contact', '#/site/hours', 'btn primary'))); return root; }
-      var s = S.state.site, view = { hours: hours, banner: banner, announcements: announcements, prices: prices, services: services, policies: policies, reviews: reviews }[tab];
+      var s = S.state.site, view = { hours: hours, banner: banner, announcements: announcements, photos: photos, prices: prices, services: services, policies: policies, reviews: reviews }[tab];
       root.appendChild(tab === 'publish' ? publish() : view(s));
       return root;
     }

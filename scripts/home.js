@@ -176,6 +176,35 @@ function bookSheets(artists){
   return out;
 }
 const EMBEDDED_SHEETS = bookSheets(SITE.artists);
+/* The book's automatic fill (Brian, 2026-12-13): the newest photos across
+   all artists, round-robin so every artist shows: each artist's newest
+   photo first, then everyone's second-newest, and so on, up to the cap.
+   Dated photos sort newest first; a photo with no date keeps its page
+   order after that artist's dated ones. */
+function autoSheets(artists){
+  const MAX = 12;
+  const lists = (artists || []).map(a => {
+    const dated = [], undated = [];
+    (a.work || []).forEach(w => {
+      const src = typeof w === "string" ? w : w && w.src;
+      if (!src) return;
+      const d = (w && typeof w.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(w.date)) ? w.date : "";
+      (d ? dated : undated).push({ src: src, date: d });
+    });
+    dated.sort((x, y) => (y.date < x.date ? -1 : y.date > x.date ? 1 : 0));
+    return dated.concat(undated);
+  });
+  const out = [], seen = new Set();
+  let i = 0;
+  while (out.length < MAX && lists.some(l => i < l.length)) {
+    lists.forEach(list => {
+      const item = list[i];
+      if (item && out.length < MAX && !seen.has(item.src)) { seen.add(item.src); out.push(item.src); }
+    });
+    i++;
+  }
+  return out;
+}
 function baStageEl(w){
   const stage = T.el("div", { class: "ba-stage" });
   const after = T.el("img", { src: w.ba.a, alt: w.ba.acap || w.cap || "" });
@@ -361,19 +390,27 @@ const MODULES = {
     }
   },
   work(el){
-    const live = bookSheets(SITE.artists);
+    /* Picked sheets: when the portal has chosen home page photos, the book
+       shows exactly those, in the portal's order. No picks means the book
+       fills itself with the newest photos across all artists (autoSheets). */
+    const picked = (window.SiteContent && SiteContent.homePhotos) ? SiteContent.homePhotos() : null;
+    /* Book groups: when the portal has switched some artists out of the
+       book, the automatic fill draws only from the ones still on. No
+       published groups (or no published content) means all of them. */
+    const groups = (window.SiteContent && SiteContent.homeGroups) ? SiteContent.homeGroups() : null;
+    const live = autoSheets(groups ? SITE.artists.filter(a => groups.indexOf(a.slug) >= 0) : SITE.artists);
     /* Fallback rule (Claude review, 2026-11-27): the built-in sheets are a
        fallback only when no published content has arrived. If the portal
        has published and the published roster carries no photos at all,
        hide the book rather than resurrect built-in work, which could show
        a departed artist's photos as current. */
     const publishedArrived = !!(window.SiteContent && SiteContent.read());
-    if (!live.length && publishedArrived) {
+    if (!live.length && publishedArrived && !picked) {
       if (el) el.style.display = "none";
       return;
     }
     if (el) el.style.display = "";
-    const photos = live.length ? live : EMBEDDED_SHEETS;
+    const photos = picked ? picked.map(w => w.src) : (live.length ? live : EMBEDDED_SHEETS);
     const overlay = document.getElementById("book-overlay");
     const openBtn = document.getElementById("open-book");
     const closeBtn = document.getElementById("close-book");
@@ -511,14 +548,22 @@ const MODULES = {
     let drag = null, dragMoved = false;
     rail.addEventListener("pointerdown", e => {
       if (e.pointerType !== "mouse" || rail.classList.contains("is-fit")) return;
+      /* A press that starts on a link or button is a click, not a drag.
+         Capturing the pointer on the rail here retargets the click to the
+         rail itself, so the card buttons and photo links never fire with a
+         mouse (the desktop dead-buttons bug). Capture only once a real
+         drag is under way. */
+      if (e.target.closest("a, button, input, select, textarea, label")) return;
       drag = { x: e.clientX, sl: rail.scrollLeft }; dragMoved = false;
-      try { rail.setPointerCapture(e.pointerId); } catch (err) {}
-      rail.classList.add("is-dragging");
     });
     rail.addEventListener("pointermove", e => {
       if (!drag) return;
       const dx = e.clientX - drag.x;
-      if (Math.abs(dx) > 4) dragMoved = true;
+      if (Math.abs(dx) > 4 && !dragMoved) {
+        dragMoved = true;
+        try { rail.setPointerCapture(e.pointerId); } catch (err) {}
+        rail.classList.add("is-dragging");
+      }
       if (dragMoved) rail.scrollLeft = drag.sl - dx;
     });
     function endDrag(){ if (!drag) return; drag = null; rail.classList.remove("is-dragging"); }
@@ -675,9 +720,7 @@ const MODULES = {
     const qName = $("q-name"), qPhone = $("q-phone"), qNote = $("q-note"), qSend = $("q-send"), qErr = $("q-name-err");
     const qArtist = $("q-artist"), qArtistField = $("q-artist-field");
     if (roster.length) {
-      qArtist.append(T.el("option", { value: "", text: "No preference" }));
-      roster.forEach(a => qArtist.append(T.el("option", { value: a.slug, text: a.name + (a.sample ? " (sample)" : "") })));
-      qArtist.value = st.artist || "";
+      buildQuickArtistOptions(null);
       qArtist.addEventListener("change", () => { st.artist = qArtist.value || null; st.artistNote = null; renderSummary(); });
     } else if (qArtistField) { qArtistField.hidden = true; }
     function qClear(){ if (qName.value.trim()) { qErr.textContent = ""; qName.removeAttribute("aria-invalid"); } }
@@ -685,10 +728,21 @@ const MODULES = {
     bindPhone(qPhone, v => { qSend.disabled = T.digits(v).length < L.minPhoneDigits; });
     const qTiles = { Tattoo: $("q-need-tattoo"), Piercing: $("q-need-piercing") };
     let qNeed = null;
+    function buildQuickArtistOptions(fam){
+      const fit = artistsForFamilies(fam ? [fam] : []);
+      qArtist.replaceChildren(T.el("option", { value: "", text: "No preference" }));
+      fit.forEach(a => qArtist.append(T.el("option", { value: a.slug, text: a.name + (a.sample ? " (sample)" : "") })));
+      if (st.artist && !fit.some(a => a.slug === st.artist)) {
+        st.artist = fit.length === 1 ? fit[0].slug : null;
+      }
+      qArtist.value = st.artist || "";
+    }
     function qApplyNeed(){
       const rest = qNote.value.replace(/^(Tattoo|Piercing)(: |\s*$)/, "");
       qNote.value = qNeed ? (rest ? qNeed + ": " + rest : qNeed + ": ") : rest;
       Object.keys(qTiles).forEach(k => { if (qTiles[k]) qTiles[k].setAttribute("aria-pressed", k === qNeed ? "true" : "false"); });
+      buildQuickArtistOptions(qNeed === "Piercing" ? "piercing" : null);
+      renderSummary();
     }
     Object.keys(qTiles).forEach(k => { if (qTiles[k]) qTiles[k].addEventListener("click", () => { qNeed = qNeed === k ? null : k; qApplyNeed(); }); });
     qName.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); qPhone.focus(); } });
@@ -705,6 +759,18 @@ const MODULES = {
     ["quick-form", "request-form"].forEach(id => $(id).addEventListener("submit", e => e.preventDefault()));
 
     function families(){ return S.pickGroups.map(g => g.family).filter(f => S.pickGroups.some(g => g.family === f && g.items.some(i => st.picked.has(i.id)))); }
+    /* Piercing is the one constrained service: only artists whose families
+       include it can take a piercing request (today exactly one artist).
+       Tattoo picks leave the whole roster open. */
+    function constrainedFamilies(){
+      return families().indexOf("piercing") !== -1 ? ["piercing"] : [];
+    }
+    function artistsForFamilies(fams){
+      if (!fams.length) return roster;
+      const fit = roster.filter(a => (a.families || []).some(f => fams.indexOf(f) !== -1));
+      return fit.length ? fit : roster;
+    }
+    function whoArtists(){ return artistsForFamilies(constrainedFamilies()); }
     function steps(){
       const list = [{ id: "service", name: "Service" }];
       if (roster.length) list.push({ id: "who", name: "Artist" });
@@ -848,7 +914,7 @@ const MODULES = {
           return tile;
         };
         grid.append(mkTile("", "No preference", "First artist free for the work", null));
-        roster.forEach(a => {
+        whoArtists().forEach(a => {
           grid.append(mkTile(a.slug, a.name, a.role, a));
         });
         body.append(grid);
@@ -1067,7 +1133,20 @@ const MODULES = {
     }
     function syncArtistFit(){
       if (!st.artist) return;
-      if (!artistBySlug[st.artist]) { st.artist = null; syncQuickArtist(); }
+      const a = artistBySlug[st.artist];
+      if (!a) { st.artist = null; syncQuickArtist(); return; }
+      const fams = constrainedFamilies();
+      if (fams.length && !(a.families || []).some(f => fams.indexOf(f) !== -1)) {
+        const fit = artistsForFamilies(fams);
+        if (fit.length === 1) {
+          st.artist = fit[0].slug;
+          st.artistNote = fit[0].first + " is the only artist who does piercing, so they are picked for you.";
+        } else {
+          st.artist = null;
+          st.artistNote = a.first + " does not do piercing, so no artist is picked.";
+        }
+        syncQuickArtist();
+      }
     }
     function syncQuickArtist(){
       const sel = $("q-artist");
@@ -1190,10 +1269,11 @@ const MODULES = {
         if (!a) return;
         st.artist = slug;
         st.artistNote = null;
-        if (!families().some(f => a.families.indexOf(f) !== -1)) {
+        if (!st.picked.size) {
           const item = all.find(i => i.family === a.families[0]);
           if (item) setPicked(item.id, true);
         }
+        syncArtistFit();
         syncQuickArtist();
         selectPath("guided", false);
         st.step = steps().findIndex(s => s.id === "who");

@@ -296,6 +296,17 @@
       if (!OA.eq(o, n)) out.push({ key: 'announcements', area: 'Announcements', text: 'Announcement changed: ' + nm(n) });
     });
     Object.keys(pn).forEach(function (k) { if (!cn[k]) out.push({ key: 'announcements', area: 'Announcements', text: 'Announcement removed: ' + nm(pn[k]) + ' (it will stop showing)' }); });
+    var hpPub = (pub.homePhotos || []).map(function (p) { return p.src; }), hpCur = (cur.homePhotos || []).map(function (p) { return p.src; });
+    var hpAdded = hpCur.filter(function (s) { return hpPub.indexOf(s) < 0; }).length;
+    var hpRemoved = hpPub.filter(function (s) { return hpCur.indexOf(s) < 0; }).length;
+    if (hpAdded) out.push({ key: 'homePhotos', area: 'Home photos', text: OA.plural(hpAdded, 'photo') + ' added to the home page' });
+    if (hpRemoved) out.push({ key: 'homePhotos', area: 'Home photos', text: OA.plural(hpRemoved, 'photo') + ' removed from the home page' });
+    if (!hpAdded && !hpRemoved && hpPub.length && hpPub.join() !== hpCur.join()) out.push({ key: 'homePhotos', area: 'Home photos', text: 'Home page photo order changed' });
+    var onSet = function (s) {
+      var all = (s.artists || []).filter(function (a) { return !a.removedAt; }).map(function (a) { return a.slug; });
+      return (Array.isArray(s.homeGroups) ? s.homeGroups : all).slice().sort().join();
+    };
+    if ((Array.isArray(pub.homeGroups) || Array.isArray(cur.homeGroups)) && onSet(pub) !== onSet(cur)) out.push({ key: 'homeGroups', area: 'Home photos', text: 'Who the home page book draws from changed' });
     var pa = byKey(pub.artists, 'slug'), ca = byKey(cur.artists, 'slug');
     Object.keys(ca).forEach(function (k) {
       var n = ca[k], o = pa[k];
@@ -381,19 +392,26 @@
        visitors see nothing new. OA.pushLive checks again as a backstop. */
     var refusal = OA.localPhotoRefusal(content);
     if (refusal) return Promise.resolve({ ok: false, reason: refusal });
-    var bad = OA.writeLive(content);
-    if (bad) return Promise.resolve({ ok: false, reason: bad });
-    return OA.pushLive(content).then(function (pushBad) {
-      if (pushBad) return { ok: false, reason: pushBad };
-      s.history.unshift({ id: OA.uid('h'), at: at, by: who, summary: ch.map(function (c) { return c.text; }) });
-      s.history = s.history.slice(0, 30);
-      s.published = { at: at, by: who, site: OA.clone(s.site), reviewLink: s.settings.reviewLink || '' };
-      S.commit(); return { ok: true, count: ch.length };
+    /* Freshness is checked here, not only at sign-in: a portal left open
+       while another browser published would otherwise push its stale
+       copy over the live site. The guard refuses, and publish waits. */
+    return OA.publishGuard().then(function (stale) {
+      if (stale) return { ok: false, reason: stale };
+      var bad = OA.writeLive(content);
+      if (bad) return { ok: false, reason: bad };
+      return OA.pushLive(content).then(function (pushBad) {
+        if (pushBad) return { ok: false, reason: pushBad };
+        OA.livePull = null;
+        s.history.unshift({ id: OA.uid('h'), at: at, by: who, summary: ch.map(function (c) { return c.text; }) });
+        s.history = s.history.slice(0, 30);
+        s.published = { at: at, by: who, site: OA.clone(s.site), reviewLink: s.settings.reviewLink || '' };
+        S.commit(); return { ok: true, count: ch.length };
+      });
     });
   };
   act.discard = function (key) {
     var s = st(), p = s.published.site;
-    var map = { hours: 'hours', banner: 'banner', policies: 'policies', prices: 'prices', services: 'services', shop: 'shop', quotes: 'quotes', artists: 'artists', portfolio: 'portfolio', announcements: 'announcements' };
+    var map = { hours: 'hours', banner: 'banner', policies: 'policies', prices: 'prices', services: 'services', shop: 'shop', quotes: 'quotes', artists: 'artists', portfolio: 'portfolio', announcements: 'announcements', homePhotos: 'homePhotos', homeGroups: 'homeGroups' };
     var keys = key ? [key] : Object.keys(map);
     keys.forEach(function (k) { if (map[k]) s.site[map[k]] = OA.clone(p[map[k]]); });
     if (!key || key === 'quotes') { if (s.published && s.published.reviewLink != null) s.settings.reviewLink = s.published.reviewLink; }
@@ -483,6 +501,15 @@
     var items = OA.items(slug).slice().sort(function (a, b) { return a.ord - b.ord; });
     var i = items.findIndex(function (p) { return p.id === id; }), j = OA.clamp(i + delta, 0, items.length - 1);
     if (i < 0 || i === j) return; act.reorder(slug, id, items[j].id);
+  };
+  act.moveHomePhoto = function (from, to) {
+    var list = S.state.site.homePhotos; if (!Array.isArray(list)) return;
+    if (from < 0 || to < 0 || from >= list.length || to >= list.length || from === to) return;
+    var m = list.splice(from, 1)[0]; list.splice(to, 0, m); S.commit();
+  };
+  act.moveHomePhotoBy = function (i, delta) {
+    var list = S.state.site.homePhotos; if (!Array.isArray(list) || !list.length) return;
+    act.moveHomePhoto(i, OA.clamp(i + delta, 0, list.length - 1));
   };
   act.removePhoto = function (slug, id) {
     var items = OA.items(slug), i = items.findIndex(function (p) { return p.id === id; });

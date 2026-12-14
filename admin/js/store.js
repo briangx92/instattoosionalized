@@ -88,6 +88,8 @@
       hours: hours,
       banner: { on: false, text: '', start: '', end: '' },
       announcements: [],
+      homePhotos: [],
+      homeGroups: null,
       policies: { deposit: 'The shop’s deposit is $40 and holds your spot.', age: '', aftercare: '' },
       services: [].concat.apply([], seed.pickGroups.map(function (g) { return g.items.map(function (it) { return { id: it.id, family: g.family, name: it.name, blurb: it.blurb }; }); })),
       prices: seed.prices.map(function (g) { return { group: g.group, sample: !!g.sample, items: g.items.map(function (x) { return [x[0], x[1]]; }) }; }),

@@ -9,7 +9,7 @@
   OA.PREVIEW_KEY = 'oa2:preview:v1';
   /* The demo website, relative to the portal. The real build points this at the shop's live address. */
   OA.LIVE_URL = '../index.html';
-  OA.LIMITS = { policy: 800, artistName: 80, artistRole: 40, artistBio: 1500, bannerText: 140, annTitle: 80, annBody: 400, annLink: 300, annMax: 20 };
+  OA.LIMITS = { policy: 800, artistName: 80, artistRole: 40, artistBio: 1500, bannerText: 140, annTitle: 80, annBody: 400, annLink: 300, annMax: 20, homeMax: 12 };
   OA.ANN_KINDS = [['notice', 'News'], ['closure', 'Closure'], ['special', 'Special']];
 
   var ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -174,6 +174,10 @@
     if (Array.isArray(st.people)) st.people.forEach(function (pp) { if (pp.role === 'frontdesk') pp.role = 'artist'; });
     if (!Array.isArray(st.site.announcements)) st.site.announcements = [];
     if (st.published && st.published.site && !Array.isArray(st.published.site.announcements)) st.published.site.announcements = [];
+    if (!Array.isArray(st.site.homePhotos)) st.site.homePhotos = [];
+    if (st.published && st.published.site && !Array.isArray(st.published.site.homePhotos)) st.published.site.homePhotos = [];
+    if (st.site.homeGroups !== null && !Array.isArray(st.site.homeGroups)) st.site.homeGroups = null;
+    if (st.published && st.published.site && st.published.site.homeGroups !== null && !Array.isArray(st.published.site.homeGroups)) st.published.site.homeGroups = null;
     return st;
   };
 
@@ -244,7 +248,7 @@
 
   OA.publicContent = function (site, at) {
     var b = site.banner || {};
-    return {
+    var out = {
       v: 1,
       at: at,
       artists: OA.artistsContent(site),
@@ -253,6 +257,16 @@
       announcements: (site.announcements || []).map(function (a) {
         return { id: a.id, kind: a.kind, title: a.title, body: a.body || '', link: a.link || '', start: a.start || '', end: a.end || '', pinned: !!a.pinned };
       }),
+      /* Picked home page photos, in book order. Omitted while the list is
+         empty: empty means the site fills the book on its own, and older
+         payloads without the field stay equal to a fresh portal's copy. */
+      homePhotos: (site.homePhotos || []).map(function (p) {
+        return { src: String(p.src || ''), cap: String(p.cap || '') };
+      }).filter(function (p) { return p.src; }),
+      /* Which artists feed the book while nobody has picked photos: the
+         slugs that are switched on. Null in the draft means all of them,
+         and the field is then omitted below, like an empty picks list. */
+      homeGroups: Array.isArray(site.homeGroups) ? site.homeGroups.map(function (s) { return String(s || ''); }).filter(function (s) { return s; }) : null,
       shop: { phone: String((site.shop || {}).phone || ''), phoneE164: e164((site.shop || {}).phone) },
       hours: (site.hours || []).map(function (x) {
         return [x.day, (x.open && x.close) ? fmtTime(x.open) + ' \u2013 ' + fmtTime(x.close) : null];
@@ -268,6 +282,9 @@
       }).filter(function (q) { return q.text; }),
       reviewLink: String(((OA.store.state || {}).settings || {}).reviewLink || '')
     };
+    if (!out.homePhotos.length) delete out.homePhotos;
+    if (!Array.isArray(out.homeGroups)) delete out.homeGroups;
+    return out;
   };
 
   /* Demo: the live copy is a key in this browser, which the public demo page reads. It is written, read back and compared,
@@ -386,6 +403,318 @@
         return 'The server answered with an error (' + r.status + '), so visitors do not have this update yet.';
       });
     }, function () { return 'The server could not be reached, so visitors do not have this update yet. If this browser has not signed in to the portal yet, do that first, then publish again.'; });
+  };
+
+  /* ---------- pulling the live copy back in ----------
+     Publishing is one-way, so a portal whose browser missed a publish
+     (the artist was added on a phone, say, and this is the shop desktop)
+     keeps showing the old roster and the old photos, and publishing from
+     it would put the old copy back over the live site. The live payload
+     is the truth: it carries every artist and every photo reference the
+     server holds (the photos themselves live in the site library, R2).
+     siteFromContent is publicContent read backwards: published fields
+     are laid over the records already here, so anything only a portal
+     knows (an artist's books, a photo's section, fields this build does
+     not know about) survives the pull.
+
+     Freshness is never judged by clocks. A portal's last-known payload
+     is its own published snapshot run back through publicContent; the
+     server has moved only when the live payload differs from that.
+     The same check runs again inside publish, so a portal that fell
+     behind after sign-in still cannot roll the site back. */
+
+  /* A published social link read back into an editable handle. A full
+     link is always accepted where a handle is, so anything that is not
+     a plain profile address is kept whole rather than guessed at. */
+  function hFromPublished(x) {
+    if (!x || !x.url) return String((x && x.label) || '').replace(/^@/, '');
+    var sp = OA.socialSpec ? OA.socialSpec(x.p) : null;
+    if (sp && sp.keepPath) return x.url;
+    if (x.p === 'Website') return x.url;
+    var segs = x.url.split('/').filter(Boolean);
+    return segs.length ? segs[segs.length - 1].replace(/^@/, '') : x.url;
+  }
+
+  /* The socials for one pulled artist. Where this browser already has
+     a link whose published form is exactly the live one, the stored
+     entry (id and handle as typed) is kept untouched; only links that
+     are new or changed are read back from the published URL. */
+  function socialsFromPublished(pa, old) {
+    var oldList = (old && old.socials) || [];
+    return (pa.socials || []).map(function (x, i) {
+      var kept = null;
+      oldList.forEach(function (o) {
+        if (kept || !o || o.p !== x.p) return;
+        var n = OA.socialNorm ? OA.socialNorm(o.p, o.h) : null;
+        if (n && n.ok && n.url === x.url) kept = o;
+      });
+      if (kept) return kept;
+      return { id: 'so_' + pa.key + '_' + i, p: x.p, h: hFromPublished(x) };
+    });
+  }
+
+  /* "12:00 PM – 5:00 PM" back to the draft's 24-hour pair. Mirrors the
+     seed reader in store.js; a day the payload leaves blank stays shut.
+     A non-blank string this cannot read keeps the current day's hours
+     (matched by day name) rather than inventing a closure the next
+     publish would push to the site. */
+  function parseHours(pair, curHours) {
+    var day = pair ? pair[0] : '';
+    function keep() {
+      var old = (curHours || []).filter(function (x) { return x && x.day === day; })[0];
+      return old ? { day: day, open: old.open, close: old.close } : { day: day, open: null, close: null };
+    }
+    if (!pair || !pair[1]) return { day: day, open: null, close: null };
+    var m = String(pair[1]).match(/(\d+):(\d+)\s*(AM|PM)\s*\S+\s*(\d+):(\d+)\s*(AM|PM)/i);
+    if (!m) return keep();
+    function t(h, mi, ap) { h = +h % 12; if (/pm/i.test(ap)) h += 12; return OA.pad(h) + ':' + mi; }
+    return { day: day, open: t(m[1], m[2], m[3]), close: t(m[4], m[5], m[6]) };
+  }
+
+  OA.siteFromContent = function (content, cur) {
+    cur = cur || {};
+    var curByKey = {};
+    (cur.artists || []).forEach(function (a) { if (a) curByKey[a.slug] = a; });
+    var portfolio = {};
+    var artists = (content.artists || []).map(function (pa) {
+      var old = curByKey[pa.key] || {};
+      var socials = socialsFromPublished(pa, old);
+      var oldBySrc = {}, usedIds = {}, nextN = 1;
+      ((cur.portfolio || {})[pa.key] || []).forEach(function (w) {
+        if (!w) return;
+        oldBySrc[w.src] = w;
+        if (w.id) {
+          usedIds[w.id] = 1;
+          var m = /-(\d+)$/.exec(w.id);
+          if (m) nextN = Math.max(nextN, +m[1] + 1);
+        }
+      });
+      var seen = {};
+      var work = (pa.work || []).map(function (w, i) {
+        seen[w.src] = 1;
+        /* A photo this browser already has keeps its record (id,
+           section, date source, anything else on it); the published
+           fields are laid over it. An id is minted only for a photo
+           new here, above every id the artist already uses, and never
+           one this pull already handed out: two photos sharing an id
+           corrupt every by-id comparison downstream. */
+        var oldW = oldBySrc[w.src] || {};
+        var id = (oldW.id && !usedIds['used:' + oldW.id]) ? oldW.id : '';
+        if (oldW.id) usedIds['used:' + oldW.id] = 1;
+        if (!id) { do { id = pa.key + '-' + (nextN++); } while (usedIds[id] || usedIds['used:' + id]); }
+        usedIds[id] = 1; usedIds['used:' + id] = 1;
+        var item = Object.assign({}, oldW, { id: id, src: w.src, cap: w.cap || '', onSite: true, ord: (i + 1) * 10, date: w.date || '' });
+        if (w.ba) item.pair = { a: w.ba.a || '', b: w.ba.b || '', acap: w.ba.acap || '', bcap: w.ba.bcap || '' };
+        else delete item.pair;
+        return item;
+      });
+      /* Photos this browser keeps off the site were never published, so
+         the live copy cannot know them; they stay in the draft. */
+      ((cur.portfolio || {})[pa.key] || []).forEach(function (w) {
+        if (w && w.onSite === false && !seen[w.src]) work.push(w);
+      });
+      /* An artist the payload shows with no work and no photo (a removed
+         artist publishes exactly that shape, and so does a hidden one
+         whose photos were cleared) keeps this browser's portfolio whole:
+         rebuilding it from the payload would throw photos away that the
+         owner may want back the day the artist returns. */
+      if (!pa.visible && !(pa.work || []).length && !pa.photo && Array.isArray((cur.portfolio || {})[pa.key])) {
+        portfolio[pa.key] = (cur.portfolio || {})[pa.key];
+      } else {
+        portfolio[pa.key] = work;
+      }
+      return Object.assign({}, old, {
+        slug: pa.key, name: pa.name || '', role: pa.role || 'Tattoo',
+        ig: OA.igOf(socials), socials: socials, bio: pa.bio || '',
+        portrait: pa.photo || '',
+        books: old.books || 'open', until: old.until || '', untilSample: !!old.untilSample,
+        /* A hidden artist and a removed one publish the same shape
+           (not visible, no photos). A record this browser already
+           knows was removed stays removed; any other pulled artist in
+           that shape is treated as hidden, off the site either way,
+           and the owner can bring them back from here. */
+        visible: !!pa.visible,
+        removedAt: (!pa.visible && old.removedAt) ? old.removedAt : null
+      });
+    });
+    var shop = {};
+    Object.keys(cur.shop || {}).forEach(function (k) { shop[k] = cur.shop[k]; });
+    if (content.shop && content.shop.phone) shop.phone = content.shop.phone;
+    return {
+      shop: shop,
+      hours: (content.hours && content.hours.length) ? content.hours.map(function (pair) { return parseHours(pair, cur.hours); }) : (cur.hours || []),
+      banner: content.banner ? { on: !!content.banner.on, text: content.banner.text || '', start: content.banner.start || '', end: content.banner.end || '' } : (cur.banner || { on: false, text: '', start: '', end: '' }),
+      announcements: (content.announcements || []).map(function (a) {
+        return { id: a.id, kind: a.kind, title: a.title, body: a.body || '', link: a.link || '', start: a.start || '', end: a.end || '', pinned: !!a.pinned };
+      }),
+      /* A payload from before picked home photos existed has no field;
+         keep this browser's picks rather than clearing them. */
+      homePhotos: Array.isArray(content.homePhotos) ? content.homePhotos.map(function (p) {
+        return { src: String((p && p.src) || ''), cap: String((p && p.cap) || '') };
+      }).filter(function (p) { return p.src; }) : (cur.homePhotos || []),
+      /* A payload from before book groups existed has no field; null
+         means every artist feeds the book, which is what the site did
+         before groups, so an old payload changes nothing here. */
+      homeGroups: Array.isArray(content.homeGroups) ? content.homeGroups.map(function (s) { return String(s || ''); }).filter(function (s) { return s; }) : null,
+      policies: content.policies ? { deposit: content.policies.deposit || '', age: content.policies.age || '', aftercare: content.policies.aftercare || '' } : (cur.policies || { deposit: '', age: '', aftercare: '' }),
+      services: (content.services || []).map(function (s) { return { id: s.id, family: s.family, name: s.name, blurb: s.blurb || '' }; }),
+      prices: (content.prices || []).map(function (g) { return { group: g.group, sample: !!g.sample, items: (g.items || []).map(function (x) { return [String(x[0] || ''), String(x[1] || '')]; }) }; }),
+      quotes: (content.quotes || []).map(function (q) { return { text: q.text || '', who: q.who || '' }; }),
+      artists: artists,
+      portfolio: portfolio
+    };
+  };
+
+  /* The newest photos on the site, newest first, as home page picks:
+     dated photos by their date, undated ones after them in the order
+     they sit in each portfolio, artists in roster order. onlySlug
+     limits the grab to one artist. A photo already picked once is
+     never picked twice. */
+  OA.recentPicks = function (site, n, onlySlug) {
+    var rows = [];
+    (site.artists || []).forEach(function (a, ai) {
+      if (a.removedAt) return;
+      if (onlySlug && a.slug !== onlySlug) return;
+      (site.portfolio[a.slug] || []).forEach(function (p, pi) {
+        if (!p.onSite || !p.src) return;
+        var t = (p.date && /^\d{4}-\d{2}-\d{2}$/.test(p.date)) ? Date.parse(p.date) : NaN;
+        rows.push({ src: p.src, cap: p.cap || '', t: isNaN(t) ? -1 : t, ai: ai, ord: p.ord || (pi + 1) * 10 });
+      });
+    });
+    rows.sort(function (x, y) { return (y.t - x.t) || (x.ai - y.ai) || (x.ord - y.ord); });
+    var seen = {}, out = [];
+    rows.forEach(function (r) {
+      if (seen[r.src] || out.length >= n) return;
+      seen[r.src] = 1;
+      out.push({ src: r.src, cap: r.cap });
+    });
+    return out;
+  };
+
+  /* Two payloads are the same when everything but the stamp matches.
+     Keys are sorted before stringifying, so the answer never depends
+     on the order the server happened to store them in. */
+  function canonical(v) {
+    if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
+    if (v && typeof v === 'object') {
+      return '{' + Object.keys(v).sort().map(function (k) { return JSON.stringify(k) + ':' + canonical(v[k]); }).join(',') + '}';
+    }
+    return JSON.stringify(v);
+  }
+  OA.sameContent = function (a, b) {
+    if (!a || !b) return false;
+    var x = Object.assign({}, a), y = Object.assign({}, b);
+    delete x.at; delete y.at;
+    return canonical(x) === canonical(y);
+  };
+
+  /* What this browser last saw of the live site, as a payload: its
+     published snapshot run back through the serializer, with the review
+     link the snapshot itself recorded (the serializer reads the live
+     settings, which may already carry an unpublished edit). */
+  function lastKnownPayload(st) {
+    if (!st || !st.published || !st.published.site) return null;
+    var c = OA.publicContent(st.published.site, st.published.at || 0);
+    c.reviewLink = st.published.reviewLink || '';
+    return c;
+  }
+
+  /* The live payload, read from the same server publishing writes to.
+     The read is public (it is what the website itself fetches), so it
+     goes without credentials: a credentialed cross-origin read can be
+     refused by CORS where a plain one is not. Null when there is no
+     server address or the answer is not a payload. */
+  OA.pullLive = function () {
+    var base = '';
+    if (OA.api && OA.api.base) base = OA.api.base();
+    if (!base) {
+      var m = document.querySelector('meta[name="gcal-api"]'), v = m ? (m.getAttribute('content') || '').trim() : '';
+      if (v) base = v.replace(/\/+$/, '');
+      else if (typeof location !== 'undefined' && location.hostname && location.hostname.indexOf('portal.') === 0) base = location.origin;
+    }
+    if (!base) return Promise.resolve(null);
+    return fetch(base + '/content', { credentials: 'omit', cache: 'no-store' }).then(function (r) {
+      return r.ok ? r.json() : null;
+    }, function () { return null; }).then(function (j) {
+      return (j && Array.isArray(j.artists)) ? j : null;
+    });
+  };
+
+  function applyPull(content, pulled) {
+    var S = OA.store, st = S.state;
+    /* The copy being replaced is kept under a backup key, so a bad
+       pull is recoverable from the browser itself. */
+    try { localStorage.setItem('oa2:pre-pull-backup', JSON.stringify({ at: Date.now(), site: st.site })); } catch (e) { /* a full store loses the backup, never the pull */ }
+    st.site = pulled;
+    st.published = { at: content.at, by: 'the live site', site: OA.clone(pulled), reviewLink: content.reviewLink || '' };
+    if (typeof content.reviewLink === 'string') st.settings.reviewLink = content.reviewLink;
+    OA.writeLive(content);
+    OA.livePull = null;
+    OA.liveCheckFailed = false;
+    S.save(); S.emit();
+  }
+
+  /* Catch this portal up with the live site. Runs at sign-in. When the
+     server has moved since this browser last saw it and the draft here
+     has no unpublished changes, the live copy is pulled in on the spot
+     ('pulled'), unless it drops an artist or the whole roster, which
+     always waits for the owner ('drift'). When the draft does have
+     changes, nothing is overwritten: the pull is stashed on OA.livePull
+     and the Publish tab offers it. When the server still holds what
+     this browser last published or pulled, the answer is 'current'
+     whatever the draft holds. */
+  OA.livePull = null;
+  OA.liveCheckFailed = false;
+  OA.syncLive = function () {
+    var S = OA.store;
+    if (!S || !S.state) return Promise.resolve('none');
+    return OA.pullLive().then(function (content) {
+      if (!content) { OA.liveCheckFailed = true; return 'none'; }
+      OA.liveCheckFailed = false;
+      var st = S.state;
+      var pulled = OA.siteFromContent(content, st.site);
+      if (!OA.diffSite(pulled, st.site).length) return 'current';
+      var known = lastKnownPayload(st);
+      if (known && OA.sameContent(known, content)) return 'current';
+      var dropsArtist = (((st.published || {}).site || {}).artists || []).some(function (a) {
+        return a && !content.artists.some(function (pa) { return pa && pa.key === a.slug; });
+      });
+      if (!OA.pendingChanges().length && content.artists.length && !dropsArtist) { applyPull(content, pulled); return 'pulled'; }
+      OA.livePull = { at: content.at, content: content, site: pulled };
+      return 'drift';
+    }).catch(function () { OA.liveCheckFailed = true; return 'error'; });
+  };
+
+  /* The pull the owner asked for on the Publish tab: fetched and
+     rebuilt at click time, never the snapshot stashed at sign-in, so
+     nothing published or uploaded since is lost to a stale copy. */
+  OA.applyLivePull = function () {
+    var S = OA.store;
+    if (!S || !S.state) return Promise.resolve(false);
+    return OA.pullLive().then(function (content) {
+      if (!content) return false;
+      applyPull(content, OA.siteFromContent(content, S.state.site));
+      return true;
+    }).catch(function () { return false; });
+  };
+
+  /* The publish-time guard: the reason publishing must not proceed, or
+     '' when the live site still matches what this browser last saw.
+     An unreachable server is a refusal too: publishing blind is how a
+     stale portal rolls the site back. When the server has moved, the
+     pull is stashed so the Publish tab can offer it. */
+  OA.publishGuard = function () {
+    var S = OA.store;
+    if (!S || !S.state) return Promise.resolve('');
+    return OA.pullLive().then(function (content) {
+      if (!content) return 'The live website could not be checked, so nothing was published. Check the connection, then publish again.';
+      var st = S.state, known = lastKnownPayload(st);
+      if (known && OA.sameContent(known, content)) return '';
+      OA.livePull = { at: content.at, content: content, site: OA.siteFromContent(content, st.site) };
+      return 'The live website changed since this portal last saw it, probably a publish from another browser. Pull the live copy in (see the note on the Publish tab), then publish again.';
+    }).catch(function () {
+      return 'The live website could not be checked, so nothing was published. Check the connection, then publish again.';
+    });
   };
 
   /* A preview is the draft, saved apart from the live copy, so looking never changes what visitors see. */

@@ -477,6 +477,32 @@
 
   /* Published review quotes replace the page's baked ones in the proof section, and the published
      review link drives its Google button. An old payload with no quotes key leaves the page alone. */
+  /* The portal's picked home page photos, in book order. Null when the
+     payload carries none, which is the site's cue to fill the book on
+     its own from the artists' work photos. */
+  function cleanHomePhotos(c) {
+    if (!c || !Array.isArray(c.homePhotos)) return null;
+    var out = [];
+    c.homePhotos.forEach(function (p) {
+      var src = p && typeof p.src === 'string' ? p.src : '';
+      if (src) out.push({ src: src, cap: p && typeof p.cap === 'string' ? p.cap : '' });
+    });
+    return out.length ? out : null;
+  }
+  function homePhotos() { return cleanHomePhotos(read()); }
+
+  /* Which artists feed the book while nobody has picked photos: the
+     published homeGroups list of artist keys, or null when the payload
+     carries none, which means every artist, as before groups existed.
+     An empty list is a real answer: nobody feeds the book. */
+  function cleanHomeGroups(c) {
+    if (!c || !Array.isArray(c.homeGroups)) return null;
+    var out = [];
+    c.homeGroups.forEach(function (s) { if (typeof s === 'string' && /^[a-z0-9-]{1,40}$/.test(s)) out.push(s); });
+    return out;
+  }
+  function homeGroups() { return cleanHomeGroups(read()); }
+
   function applyReviews() {
     var c = read(); if (!c) return;
     var link = document.getElementById('proof-link');
@@ -743,7 +769,7 @@
   }
   refreshFromServer();
 
-  window.SiteContent = { navNames: navNames, homePolicies: homePolicies, cleanPolicies: cleanPolicies, withPreview: withPreview, PREVIEW: PREVIEW, KINDS: KINDS, read: read, shopToday: shopToday, active: active, cleanNews: cleanNews, cleanArtists: cleanArtists, mergeHome: mergeHome, mergeSite: mergeSite, cleanShop: cleanShop, cleanHours: cleanHours, cleanPrices: cleanPrices, cleanServices: cleanServices, applyDepositLine: applyDepositLine, applyReviews: applyReviews, previewBar: previewBar, stickyRequest: stickyRequest, el: el, warn: warn, resolveIdbImgs: resolveIdbImgs };
+  window.SiteContent = { navNames: navNames, homePolicies: homePolicies, cleanPolicies: cleanPolicies, withPreview: withPreview, PREVIEW: PREVIEW, KINDS: KINDS, read: read, shopToday: shopToday, active: active, cleanNews: cleanNews, cleanArtists: cleanArtists, mergeHome: mergeHome, homePhotos: homePhotos, homeGroups: homeGroups, mergeSite: mergeSite, cleanShop: cleanShop, cleanHours: cleanHours, cleanPrices: cleanPrices, cleanServices: cleanServices, applyDepositLine: applyDepositLine, applyReviews: applyReviews, previewBar: previewBar, stickyRequest: stickyRequest, el: el, warn: warn, resolveIdbImgs: resolveIdbImgs };
 
   var me = document.currentScript;
   function navPage() {
