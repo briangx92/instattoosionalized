@@ -48,7 +48,12 @@
       var n = name.value.trim(); if (!n) return { error: 'Add a name.' };
       var slug = OA.slug(OA.first(n)), k = 2; while (OA.artist(slug) || slug === 'piercing') slug = OA.slug(OA.first(n)) + '-' + (k++);
       S.state.site.artists.push({ slug: slug, name: n, role: role.value.trim() || 'Tattoo', ig: '', socials: [], bio: '', portrait: '', books: 'open', until: '', visible: false, removedAt: null });
-      S.state.site.portfolio[slug] = []; S.commit(); return slug;
+      S.state.site.portfolio[slug] = [];
+      /* A new artist starts switched on for the home page book, like
+         everyone was before the groups were customized; the owner can
+         switch them off in the Book tools. */
+      if (Array.isArray(S.state.site.homeGroups) && S.state.site.homeGroups.indexOf(slug) < 0) S.state.site.homeGroups.push(slug);
+      S.commit(); return slug;
     } }] }).then(function (slug) { if (slug) { ui.toast('Artist added. Their page stays hidden until you are ready.'); OA.go('artists/' + slug + '/profile'); } });
   }
 

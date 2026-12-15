@@ -248,6 +248,14 @@
 
   OA.publicContent = function (site, at) {
     var b = site.banner || {};
+    /* A removed artist's picks stay in the draft but leave the book:
+       the selection is the owner's, the artist is off the site, and
+       if the artist comes back the picks publish again on their own. */
+    var removedSrcs = {};
+    (site.artists || []).forEach(function (a) {
+      if (!a || !a.removedAt) return;
+      ((site.portfolio || {})[a.slug] || []).forEach(function (w) { if (w && w.src) removedSrcs[w.src] = 1; });
+    });
     var out = {
       v: 1,
       at: at,
@@ -262,7 +270,7 @@
          payloads without the field stay equal to a fresh portal's copy. */
       homePhotos: (site.homePhotos || []).map(function (p) {
         return { src: String(p.src || ''), cap: String(p.cap || '') };
-      }).filter(function (p) { return p.src; }),
+      }).filter(function (p) { return p.src && !removedSrcs[p.src]; }),
       /* Which artists feed the book while nobody has picked photos: the
          slugs that are switched on. Null in the draft means all of them,
          and the field is then omitted below, like an empty picks list. */
@@ -471,7 +479,7 @@
     return { day: day, open: t(m[1], m[2], m[3]), close: t(m[4], m[5], m[6]) };
   }
 
-  OA.siteFromContent = function (content, cur) {
+  OA.siteFromContent = function (content, cur, pubSite) {
     cur = cur || {};
     var curByKey = {};
     (cur.artists || []).forEach(function (a) { if (a) curByKey[a.slug] = a; });
@@ -508,10 +516,18 @@
         else delete item.pair;
         return item;
       });
-      /* Photos this browser keeps off the site were never published, so
-         the live copy cannot know them; they stay in the draft. */
+      /* Photos the live payload does not carry and the last published
+         copy does not carry either stay in the draft, on the site or
+         off it: a photo switched off was never published, and a photo
+         switched on but not yet published is in the same boat, and
+         dropping either would lose it from the draft. A photo the
+         published copy DOES carry but the payload lacks has come off
+         the live site since; the pull follows the live site and lets
+         it go. */
+      var pubBySrc = {};
+      (((pubSite || {}).portfolio || {})[pa.key] || []).forEach(function (w) { if (w && w.src) pubBySrc[w.src] = 1; });
       ((cur.portfolio || {})[pa.key] || []).forEach(function (w) {
-        if (w && w.onSite === false && !seen[w.src]) work.push(w);
+        if (w && w.src && !seen[w.src] && !pubBySrc[w.src]) work.push(w);
       });
       /* An artist the payload shows with no work and no photo (a removed
          artist publishes exactly that shape, and so does a hidden one
@@ -540,6 +556,26 @@
     var shop = {};
     Object.keys(cur.shop || {}).forEach(function (k) { shop[k] = cur.shop[k]; });
     if (content.shop && content.shop.phone) shop.phone = content.shop.phone;
+    /* The payload's picks, plus any of this draft's picks that belong
+       to a removed artist: publishing leaves those out of the book,
+       so the payload never carries them, but they stay in the draft
+       so they come back if the artist returns, and a pull must not
+       lose them either. */
+    var pulledPicks = null;
+    if (Array.isArray(content.homePhotos)) {
+      pulledPicks = content.homePhotos.map(function (p) {
+        return { src: String((p && p.src) || ''), cap: String((p && p.cap) || '') };
+      }).filter(function (p) { return p.src; });
+      var pickSeen = {}, goneSrcs = {};
+      pulledPicks.forEach(function (p) { pickSeen[p.src] = 1; });
+      (cur.artists || []).forEach(function (a) {
+        if (!a || !a.removedAt) return;
+        ((cur.portfolio || {})[a.slug] || []).forEach(function (w) { if (w && w.src) goneSrcs[w.src] = 1; });
+      });
+      (cur.homePhotos || []).forEach(function (p) {
+        if (p && p.src && goneSrcs[p.src] && !pickSeen[p.src]) { pickSeen[p.src] = 1; pulledPicks.push({ src: p.src, cap: p.cap || '' }); }
+      });
+    }
     return {
       shop: shop,
       hours: (content.hours && content.hours.length) ? content.hours.map(function (pair) { return parseHours(pair, cur.hours); }) : (cur.hours || []),
@@ -549,9 +585,7 @@
       }),
       /* A payload from before picked home photos existed has no field;
          keep this browser's picks rather than clearing them. */
-      homePhotos: Array.isArray(content.homePhotos) ? content.homePhotos.map(function (p) {
-        return { src: String((p && p.src) || ''), cap: String((p && p.cap) || '') };
-      }).filter(function (p) { return p.src; }) : (cur.homePhotos || []),
+      homePhotos: pulledPicks || (cur.homePhotos || []),
       /* A payload from before book groups existed has no field; null
          means every artist feeds the book, which is what the site did
          before groups, so an old payload changes nothing here. */
@@ -563,6 +597,23 @@
       artists: artists,
       portfolio: portfolio
     };
+  };
+
+  /* How many switched-on photos a pull keeps only because this browser
+     holds them unpublished, counted on the pulled site the same way
+     siteFromContent kept them. The drift card names the count in its
+     confirm, so the owner hears those photos survive the pull. */
+  OA.pullKeptOnCount = function (content, pulledSite, pubSite) {
+    var n = 0;
+    (content.artists || []).forEach(function (pa) {
+      var inPayload = {}, inPub = {};
+      (pa.work || []).forEach(function (w) { if (w && w.src) inPayload[w.src] = 1; });
+      (((pubSite || {}).portfolio || {})[pa.key] || []).forEach(function (w) { if (w && w.src) inPub[w.src] = 1; });
+      (((pulledSite || {}).portfolio || {})[pa.key] || []).forEach(function (w) {
+        if (w && w.src && w.onSite && !inPayload[w.src] && !inPub[w.src]) n++;
+      });
+    });
+    return n;
   };
 
   /* The newest photos on the site, newest first, as home page picks:
@@ -640,18 +691,73 @@
     });
   };
 
+  /* The copy a pull replaces is kept as a dated backup, the last
+     three, so a bad pull is recoverable from the browser itself. Each
+     write is read back before it counts; a backup that did not land
+     fails the pull, because pulling without one is not recoverable. */
+  function savePrePullBackup(site) {
+    var at = Date.now(), key = 'oa2:pre-pull-backup:' + at;
+    var json = JSON.stringify({ at: at, site: site });
+    try {
+      localStorage.setItem(key, json);
+      if (localStorage.getItem(key) !== json) return false;
+    } catch (e) { return false; }
+    try {
+      var keys = [];
+      for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k && k.indexOf('oa2:pre-pull-backup:') === 0) keys.push(k); }
+      keys.sort();
+      while (keys.length > 3) localStorage.removeItem(keys.shift());
+    } catch (e) { /* pruning is housekeeping only; the backup itself landed */ }
+    return true;
+  }
+
+  /* The published snapshot a pull leaves behind: the pulled site,
+     minus the photos the pull kept that the live site does not hold.
+     A photo switched on but never published stays in the draft, and
+     the snapshot must not claim it, or the Publish tab stops listing
+     it, the publish guard compares the live payload against one that
+     never existed and refuses every publish, and the next pull drops
+     the photo from the draft. Removed artists are the one exception:
+     the pull keeps their portfolio whole, and the snapshot keeps it
+     too, on the same reasoning. */
+  function publishedSnapshot(content, pulled) {
+    var snap = OA.clone(pulled);
+    var inPayload = {};
+    (content.artists || []).forEach(function (pa) {
+      if (!pa || !pa.key) return;
+      var set = {};
+      (pa.work || []).forEach(function (w) { if (w && w.src) set[w.src] = 1; });
+      inPayload[pa.key] = set;
+    });
+    /* A removed artist is the one exemption: the live site carries
+       none of their photos by design, and the pull keeps their
+       portfolio whole, so the snapshot keeps it too. A hidden artist
+       is NOT exempt: their work still publishes, so a photo switched
+       on for them is unpublished until it ships, like anyone's. */
+    var removed = {};
+    (pulled.artists || []).forEach(function (a) { if (a && a.removedAt) removed[a.slug] = 1; });
+    Object.keys(snap.portfolio || {}).forEach(function (slug) {
+      if (removed[slug]) return;
+      var set = inPayload[slug] || {};
+      snap.portfolio[slug] = (snap.portfolio[slug] || []).filter(function (w) {
+        return !(w && w.onSite === true && !set[w.src]);
+      });
+    });
+    return snap;
+  }
+
   function applyPull(content, pulled) {
     var S = OA.store, st = S.state;
-    /* The copy being replaced is kept under a backup key, so a bad
-       pull is recoverable from the browser itself. */
-    try { localStorage.setItem('oa2:pre-pull-backup', JSON.stringify({ at: Date.now(), site: st.site })); } catch (e) { /* a full store loses the backup, never the pull */ }
+    OA.pullBackupFailed = false;
+    if (!savePrePullBackup(st.site)) { OA.pullBackupFailed = true; return false; }
     st.site = pulled;
-    st.published = { at: content.at, by: 'the live site', site: OA.clone(pulled), reviewLink: content.reviewLink || '' };
+    st.published = { at: content.at, by: 'the live site', site: publishedSnapshot(content, pulled), reviewLink: content.reviewLink || '' };
     if (typeof content.reviewLink === 'string') st.settings.reviewLink = content.reviewLink;
     OA.writeLive(content);
     OA.livePull = null;
     OA.liveCheckFailed = false;
     S.save(); S.emit();
+    return true;
   }
 
   /* Catch this portal up with the live site. Runs at sign-in. When the
@@ -672,14 +778,21 @@
       if (!content) { OA.liveCheckFailed = true; return 'none'; }
       OA.liveCheckFailed = false;
       var st = S.state;
-      var pulled = OA.siteFromContent(content, st.site);
+      var pulled = OA.siteFromContent(content, st.site, (st.published || {}).site);
       if (!OA.diffSite(pulled, st.site).length) return 'current';
       var known = lastKnownPayload(st);
       if (known && OA.sameContent(known, content)) return 'current';
       var dropsArtist = (((st.published || {}).site || {}).artists || []).some(function (a) {
         return a && !content.artists.some(function (pa) { return pa && pa.key === a.slug; });
       });
-      if (!OA.pendingChanges().length && content.artists.length && !dropsArtist) { applyPull(content, pulled); return 'pulled'; }
+      if (!OA.pendingChanges().length && content.artists.length && !dropsArtist) {
+        if (applyPull(content, pulled)) return 'pulled';
+        /* The pre-pull backup could not be written, so the pull waits
+           for the owner like any other drift instead of going ahead
+           with no way back. */
+        OA.livePull = { at: content.at, content: content, site: pulled };
+        return 'drift';
+      }
       OA.livePull = { at: content.at, content: content, site: pulled };
       return 'drift';
     }).catch(function () { OA.liveCheckFailed = true; return 'error'; });
@@ -693,8 +806,10 @@
     if (!S || !S.state) return Promise.resolve(false);
     return OA.pullLive().then(function (content) {
       if (!content) return false;
-      applyPull(content, OA.siteFromContent(content, S.state.site));
-      return true;
+      if (applyPull(content, OA.siteFromContent(content, S.state.site, ((S.state.published || {}).site)))) return true;
+      /* A pull that failed only because the backup could not be
+         written says so, apart from a pull that never got the site. */
+      return OA.pullBackupFailed ? 'backup' : false;
     }).catch(function () { return false; });
   };
 
@@ -710,7 +825,7 @@
       if (!content) return 'The live website could not be checked, so nothing was published. Check the connection, then publish again.';
       var st = S.state, known = lastKnownPayload(st);
       if (known && OA.sameContent(known, content)) return '';
-      OA.livePull = { at: content.at, content: content, site: OA.siteFromContent(content, st.site) };
+      OA.livePull = { at: content.at, content: content, site: OA.siteFromContent(content, st.site, (st.published || {}).site) };
       return 'The live website changed since this portal last saw it, probably a publish from another browser. Pull the live copy in (see the note on the Publish tab), then publish again.';
     }).catch(function () {
       return 'The live website could not be checked, so nothing was published. Check the connection, then publish again.';

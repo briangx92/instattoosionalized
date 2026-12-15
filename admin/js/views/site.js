@@ -133,6 +133,15 @@
     artists.forEach(function (a) {
       (site.portfolio[a.slug] || []).forEach(function (p) { if (p.src && !bySrc[p.src]) bySrc[p.src] = { a: a, p: p }; });
     });
+    /* Picks belonging to a removed artist stay in the draft but are
+       out of the book, the same rule publishing follows, so this
+       preview never shows a book the live site would not. */
+    var removedSrcs = {};
+    site.artists.forEach(function (a) {
+      if (!a || !a.removedAt) return;
+      (site.portfolio[a.slug] || []).forEach(function (p) { if (p.src) removedSrcs[p.src] = 1; });
+    });
+    var livePicks = picks.filter(function (p) { return !removedSrcs[p.src]; });
     function ownPhotos(a) { return OA.recentPicks(site, 9999, a.slug); }
     function dateOf(src) { var w = bySrc[src]; return w && w.p.date ? w.p.date : ''; }
     function capOf(src, cap) { return cap || (bySrc[src] ? bySrc[src].p.cap || '' : ''); }
@@ -151,7 +160,11 @@
       return roundRobin(lists, MAX).map(function (p) { return { src: p.src, cap: p.cap || '', d: dateOf(p.src) }; });
     }
     function effective() {
-      if (picks.length) return picks.map(function (p) { return { src: p.src, cap: p.cap || '', d: dateOf(p.src) }; });
+      if (livePicks.length) {
+        var out = [];
+        picks.forEach(function (p, i) { if (!removedSrcs[p.src]) out.push({ src: p.src, cap: p.cap || '', d: dateOf(p.src), pi: i }); });
+        return out;
+      }
       return autoFill();
     }
     function commit() { S.commit(); OA.updateChrome(); OA.rerender(); }
@@ -164,7 +177,7 @@
 
     /* ----- the book, as the home page shows it ----- */
     var bookItems = effective();
-    var auto = !picks.length;
+    var auto = !livePicks.length;
     var bookTip = tipPair('About this book', 'The book as it appears on the home page. The tag says whether it is filling itself or showing your picks.');
     var bookCard = h('section', { class: 'card' },
       h('div', { class: 'row' }, h('h2', { text: 'See recent work' }), ui.chip(auto ? 'Automatic' : 'Your picks', auto ? '' : 'ok'), bookTip.btn),
@@ -215,7 +228,7 @@
       var gt = tipPair('About groups', 'Whoever is switched on feeds the book when nobody has picked photos by hand.');
       panel.appendChild(h('div', { class: 'row' }, h('span', { class: 'hp-ptitle', text: 'Groups in the book' }), gt.btn));
       panel.appendChild(gt.text);
-      if (picks.length) panel.appendChild(h('p', { class: 'note', text: 'Your picks are showing, so the book is not drawing from the groups right now.' }));
+      if (livePicks.length) panel.appendChild(h('p', { class: 'note', text: 'Your picks are showing, so the book is not drawing from the groups right now.' }));
       artists.forEach(function (a) {
         var on = isOn(a);
         var sw = h('button', { type: 'button', class: 'hp-sw' + (on ? ' on' : ''), role: 'switch', 'aria-checked': String(on), 'aria-label': a.name + ' in the book' });
@@ -248,7 +261,7 @@
       var counts = grabCounts();
       var pickedSet = {};
       picks.forEach(function (p) { pickedSet[p.src] = 1; });
-      var plan = [], inPlan = {}, room = MAX - picks.length;
+      var plan = [], inPlan = {}, room = MAX - livePicks.length;
       function take(p) { if (p && !pickedSet[p.src] && !inPlan[p.src] && plan.length < room) { inPlan[p.src] = 1; plan.push({ src: p.src, cap: p.cap || '' }); } }
       artists.forEach(function (a) {
         var want = counts[a.slug] || 0;
@@ -303,7 +316,7 @@
       if (counts.all) parts.push(counts.all + ' spread across everyone');
       var tallyTxt = 'That grabs ' + plan.length + (plan.length === 1 ? ' photo' : ' photos') + ': ' + parts.join(', ') + '.';
       if (plan.length < total) {
-        var room = MAX - picks.length;
+        var room = MAX - livePicks.length;
         tallyTxt += room <= 0 ? ' The book is full.' : (plan.length >= room ? ' The book only has room for ' + room + ' more.' : ' Only ' + plan.length + ' unpicked ' + (plan.length === 1 ? 'photo is' : 'photos are') + ' left to grab.');
       }
       panel.appendChild(h('p', { class: 'note', style: 'margin:10px 0', text: !total ? 'Tap + on an artist first, to say how many to grab.' : tallyTxt }));
@@ -323,7 +336,7 @@
         if (!lockOk()) return;
         if (!total) { ui.fail('Tap + on an artist first, to say how many to grab.'); return; }
         var fresh = grabPlan();
-        if (!fresh.length) { ui.fail(picks.length >= MAX ? 'The book is already full (' + MAX + '). Remove some first.' : 'Those photos are already in the book.'); return; }
+        if (!fresh.length) { ui.fail(livePicks.length >= MAX ? 'The book is already full (' + MAX + '). Remove some first.' : 'Those photos are already in the book.'); return; }
         fresh.forEach(function (p) { picks.push({ src: p.src, cap: p.cap || '' }); });
         gCounts = { all: 0 };
         commit();
@@ -358,7 +371,7 @@
       return panel;
     }
     function pickItems() {
-      return bookItems.map(function (p, i) { return { p: p, slot: i + 1, pi: auto ? -1 : i }; });
+      return bookItems.map(function (p, i) { return { p: p, slot: i + 1, pi: auto ? -1 : (p.pi != null ? p.pi : i) }; });
     }
     function renderPickList(panel) {
       var items = pickItems();
@@ -466,7 +479,7 @@
       if (showName) { var w = bySrc[p.src]; if (w) wrap.appendChild(h('span', { class: 'hp-pill', text: OA.nick(w.a) })); }
       var add = h('button', { type: 'button', class: 'hp-addbtn', text: '+', title: 'Add this photo', 'aria-label': 'Add this photo', on: { click: function () {
         if (!lockOk()) return;
-        if (picks.length >= MAX) { ui.fail('That is the most the home page book can hold (' + MAX + '). Remove one first.'); return; }
+        if (livePicks.length >= MAX) { ui.fail('That is the most the home page book can hold (' + MAX + '). Remove one first.'); return; }
         picks.push({ src: p.src, cap: p.cap || '' });
         commit();
       } } });
@@ -658,10 +671,12 @@
         h('p', { text: 'The website was published again on ' + OA.fmtStamp(OA.livePull.at) + ', from another browser, and this portal still holds the older artists and photos. Publishing from here would put the old copy back over them.' }));
       if (owner) {
         drift.appendChild(h('div', { class: 'row' }, ui.btn('Pull the live copy in', function () {
-          ui.confirm('Replace this draft with the live copy?', 'Your unpublished changes here are replaced by what is on the website now. Requests, appointments and clients are not touched.', 'Pull it in', false).then(function (ok) {
+          var keptOn = OA.pullKeptOnCount ? OA.pullKeptOnCount(OA.livePull.content, OA.livePull.site, (S.state.published || {}).site) : 0;
+          ui.confirm('Replace this draft with the live copy?', 'Your unpublished changes here are replaced by what is on the website now.' + (keptOn ? ' ' + keptOn + (keptOn === 1 ? ' photo' : ' photos') + ' you switched on but haven\'t published will stay in the draft.' : '') + ' Requests, appointments and clients are not touched.', 'Pull it in', false).then(function (ok) {
             if (!ok) return;
             OA.applyLivePull().then(function (done) {
-              if (done) { ui.toast('Pulled the live copy in. This portal now matches the website.'); OA.rerender(); }
+              if (done === true) { ui.toast('Pulled the live copy in. This portal now matches the website.'); OA.rerender(); }
+              else if (done === 'backup') ui.fail('This browser couldn\'t save a backup, so nothing was pulled in. Free up space or try another browser.');
               else ui.fail('The live website could not be reached, so nothing was pulled in. Check the connection, then try again.');
             });
           });
