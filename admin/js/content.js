@@ -265,9 +265,6 @@
       announcements: (site.announcements || []).map(function (a) {
         return { id: a.id, kind: a.kind, title: a.title, body: a.body || '', link: a.link || '', start: a.start || '', end: a.end || '', pinned: !!a.pinned };
       }),
-      /* Picked home page photos, in book order. Omitted while the list is
-         empty: empty means the site fills the book on its own, and older
-         payloads without the field stay equal to a fresh portal's copy. */
       homePhotos: (site.homePhotos || []).map(function (p) {
         return { src: String(p.src || ''), cap: String(p.cap || '') };
       }).filter(function (p) { return p.src && !removedSrcs[p.src]; }),
@@ -566,6 +563,15 @@
       pulledPicks = content.homePhotos.map(function (p) {
         return { src: String((p && p.src) || ''), cap: String((p && p.cap) || '') };
       }).filter(function (p) { return p.src; });
+    } else if (((pubSite || {}).homePhotos || []).length) {
+      /* The serializer drops the field when the list is empty, so a
+         missing field also means the picks were cleared on the live
+         site, but only when this browser's last published copy had
+         picks to clear. Otherwise the payload predates picked home
+         photos and the field was never there to clear. */
+      pulledPicks = [];
+    }
+    if (pulledPicks) {
       var pickSeen = {}, goneSrcs = {};
       pulledPicks.forEach(function (p) { pickSeen[p.src] = 1; });
       (cur.artists || []).forEach(function (a) {
@@ -583,8 +589,9 @@
       announcements: (content.announcements || []).map(function (a) {
         return { id: a.id, kind: a.kind, title: a.title, body: a.body || '', link: a.link || '', start: a.start || '', end: a.end || '', pinned: !!a.pinned };
       }),
-      /* A payload from before picked home photos existed has no field;
-         keep this browser's picks rather than clearing them. */
+      /* pulledPicks is null only when the payload has no field and
+         the published copy had no picks either (a payload from before
+         picked home photos existed); then this browser's picks stay. */
       homePhotos: pulledPicks || (cur.homePhotos || []),
       /* A payload from before book groups existed has no field; null
          means every artist feeds the book, which is what the site did
