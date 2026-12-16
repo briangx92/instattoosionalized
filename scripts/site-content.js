@@ -482,10 +482,21 @@
      its own from the artists' work photos. */
   function cleanHomePhotos(c) {
     if (!c || !Array.isArray(c.homePhotos)) return null;
+    /* A pick counts only while it matches a visible artist's work in
+       this payload, so a payload from an older portal cannot put a
+       photo on the home page that is no longer on the site (its
+       artist hidden, or the photo itself gone). */
+    var live = {};
+    (Array.isArray(c.artists) ? c.artists : []).forEach(function (a) {
+      if (!a || !a.visible) return;
+      (Array.isArray(a.work) ? a.work : []).forEach(function (w) {
+        if (w && typeof w.src === 'string' && w.src) live[w.src] = 1;
+      });
+    });
     var out = [];
     c.homePhotos.forEach(function (p) {
       var src = p && typeof p.src === 'string' ? p.src : '';
-      if (src) out.push({ src: src, cap: p && typeof p.cap === 'string' ? p.cap : '' });
+      if (src && live[src]) out.push({ src: src, cap: p && typeof p.cap === 'string' ? p.cap : '' });
     });
     return out.length ? out : null;
   }

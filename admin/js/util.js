@@ -135,7 +135,7 @@
   };
   OA.telHref = function (s) { return 'tel:' + OA.e164(s); };
   OA.smsHref = function (s, body) { return 'sms:' + OA.e164(s) + '?&body=' + encodeURIComponent(body || ''); };
-  OA.slug = function (s) { return String(s || '').toLowerCase().replace(/["“”']/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'artist'; };
+  OA.slug = function (s) { return String(s || '').toLowerCase().replace(/["“”']/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '') || 'artist'; };
   OA.plural = function (n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); };
   /* One amount, cleaned: commas out, the first decimal point kept, cents padded ("140.5" reads back "140.50"), leading zeros dropped. */
   function amt(t) {

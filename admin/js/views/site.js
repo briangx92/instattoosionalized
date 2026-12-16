@@ -141,7 +141,21 @@
       if (!a || !a.removedAt) return;
       (site.portfolio[a.slug] || []).forEach(function (p) { if (p.src) removedSrcs[p.src] = 1; });
     });
-    var livePicks = picks.filter(function (p) { return !removedSrcs[p.src]; });
+    /* A pick is live only while its photo is really on the site:
+       still in the portfolio, switched on, the artist shown. A pick
+       that fails that (photo hidden or deleted, artist hidden) is
+       dead: it stays in the draft and is flagged below, but it is
+       out of the preview and takes no seat in the book, the same
+       rule publishing follows. Removed artists' picks stay fully
+       out of this list, as before. */
+    var liveSet = {};
+    artists.forEach(function (a) {
+      if (!a.visible) return;
+      (site.portfolio[a.slug] || []).forEach(function (p) { if (p.src && p.onSite) liveSet[p.src] = 1; });
+    });
+    var deadPicks = [];
+    picks.forEach(function (p, i) { if (!removedSrcs[p.src] && !liveSet[p.src]) deadPicks.push({ p: p, pi: i }); });
+    var livePicks = picks.filter(function (p) { return !!liveSet[p.src]; });
     function ownPhotos(a) { return OA.recentPicks(site, 9999, a.slug); }
     function dateOf(src) { var w = bySrc[src]; return w && w.p.date ? w.p.date : ''; }
     function capOf(src, cap) { return cap || (bySrc[src] ? bySrc[src].p.cap || '' : ''); }
@@ -162,7 +176,7 @@
     function effective() {
       if (livePicks.length) {
         var out = [];
-        picks.forEach(function (p, i) { if (!removedSrcs[p.src]) out.push({ src: p.src, cap: p.cap || '', d: dateOf(p.src), pi: i }); });
+        picks.forEach(function (p, i) { if (liveSet[p.src]) out.push({ src: p.src, cap: p.cap || '', d: dateOf(p.src), pi: i }); });
         return out;
       }
       return autoFill();
@@ -373,6 +387,22 @@
     function pickItems() {
       return bookItems.map(function (p, i) { return { p: p, slot: i + 1, pi: auto ? -1 : (p.pi != null ? p.pi : i) }; });
     }
+    function renderDead(panel) {
+      if (!deadPicks.length) return;
+      panel.appendChild(h('p', { class: 'note', style: 'margin-top:16px', text: 'Still saved as picks, but not in the book while the photo or the artist is off the site:' }));
+      var wrap = h('div', {});
+      deadPicks.forEach(function (it) {
+        var p = it.p, w = bySrc[p.src];
+        var row = h('div', { class: 'hp-prow' });
+        row.appendChild(OA.img.el(p.src, p.cap || 'Home page photo', 'hp-prowimg'));
+        var cap = h('span', { class: 'hp-prowcap', text: (p.cap || (w ? 'Photo by ' + OA.nick(w.a) : 'Home page photo')) + ' ' });
+        cap.appendChild(ui.chip('Not on the site right now', 'warn'));
+        row.appendChild(cap);
+        if (!auto) row.appendChild(ui.btn('Remove', function () { if (!lockOk()) return; picks.splice(it.pi, 1); commit(); }, 'small quiet'));
+        wrap.appendChild(row);
+      });
+      panel.appendChild(wrap);
+    }
     function renderPickList(panel) {
       var items = pickItems();
       var wide = window.innerWidth >= 860;
@@ -387,12 +417,14 @@
           if (wide) panel.appendChild(pickTiles(mine, false));
           else panel.appendChild(pickRows(mine, false, false));
         });
+        renderDead(panel);
         return;
       }
       var ordered = items;
       if (picksMode === 'new') ordered = items.slice().sort(function (x, y) { return (y.p.d || '') < (x.p.d || '') ? -1 : (y.p.d || '') > (x.p.d || '') ? 1 : x.slot - y.slot; });
       if (wide) panel.appendChild(pickTiles(ordered, picksMode === 'book'));
       else panel.appendChild(pickRows(ordered, true, picksMode === 'book'));
+      renderDead(panel);
     }
     function pickTiles(items, canDrag) {
       var grid = h('div', { class: 'hp-pgrid' });

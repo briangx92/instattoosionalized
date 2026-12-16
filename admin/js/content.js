@@ -248,13 +248,15 @@
 
   OA.publicContent = function (site, at) {
     var b = site.banner || {};
-    /* A removed artist's picks stay in the draft but leave the book:
-       the selection is the owner's, the artist is off the site, and
-       if the artist comes back the picks publish again on their own. */
-    var removedSrcs = {};
+    /* A pick publishes only while its photo is really on the site:
+       still in the portfolio, switched on, and the artist shown and
+       not removed. Anything else (the photo hidden or deleted, the
+       artist hidden or removed) stays in the draft but leaves the
+       book, and publishes again on its own if it comes back. */
+    var liveSrcs = {};
     (site.artists || []).forEach(function (a) {
-      if (!a || !a.removedAt) return;
-      ((site.portfolio || {})[a.slug] || []).forEach(function (w) { if (w && w.src) removedSrcs[w.src] = 1; });
+      if (!a || a.removedAt || !a.visible) return;
+      ((site.portfolio || {})[a.slug] || []).forEach(function (w) { if (w && w.src && w.onSite !== false) liveSrcs[w.src] = 1; });
     });
     var out = {
       v: 1,
@@ -267,7 +269,7 @@
       }),
       homePhotos: (site.homePhotos || []).map(function (p) {
         return { src: String(p.src || ''), cap: String(p.cap || '') };
-      }).filter(function (p) { return p.src && !removedSrcs[p.src]; }),
+      }).filter(function (p) { return p.src && liveSrcs[p.src]; }),
       /* Which artists feed the book while nobody has picked photos: the
          slugs that are switched on. Null in the draft means all of them,
          and the field is then omitted below, like an empty picks list. */
@@ -572,14 +574,17 @@
       pulledPicks = [];
     }
     if (pulledPicks) {
-      var pickSeen = {}, goneSrcs = {};
+      /* Keep this draft's dead picks (removed or hidden artist, photo
+         switched off or deleted): publish leaves them out, so the
+         payload never has them. A pick that is live in this draft, or
+         that this browser last published live, is gone from the payload
+         because someone took it off, so it is not kept. */
+      var pickSeen = {}, liveHere = {}, pubLive = {};
       pulledPicks.forEach(function (p) { pickSeen[p.src] = 1; });
-      (cur.artists || []).forEach(function (a) {
-        if (!a || !a.removedAt) return;
-        ((cur.portfolio || {})[a.slug] || []).forEach(function (w) { if (w && w.src) goneSrcs[w.src] = 1; });
-      });
+      (OA.publicContent(cur, Date.now()).homePhotos || []).forEach(function (p) { if (p && p.src) liveHere[p.src] = 1; });
+      if (pubSite) (OA.publicContent(pubSite, Date.now()).homePhotos || []).forEach(function (p) { if (p && p.src) pubLive[p.src] = 1; });
       (cur.homePhotos || []).forEach(function (p) {
-        if (p && p.src && goneSrcs[p.src] && !pickSeen[p.src]) { pickSeen[p.src] = 1; pulledPicks.push({ src: p.src, cap: p.cap || '' }); }
+        if (p && p.src && !pickSeen[p.src] && !liveHere[p.src] && !pubLive[p.src]) { pickSeen[p.src] = 1; pulledPicks.push({ src: p.src, cap: p.cap || '' }); }
       });
     }
     return {
